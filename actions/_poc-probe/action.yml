@@ -16,6 +16,8 @@ runs:
         ls "${ACTION_PATH}/../../scripts"
     - name: A nested action resolves
       uses: docker/setup-buildx-action@v3
+      with:
+        driver: docker
     - name: Secret input is masked
       shell: bash
       env:
