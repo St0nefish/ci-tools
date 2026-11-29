@@ -1,0 +1,15 @@
+version: 2
+
+updates:
+  # ci-tools' own workflows and composite actions pin third-party actions by tag
+  # (checkout, setup-buildx, login, build-push); this keeps those tags current.
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /actions/prepare-tree
+      - /actions/image-build
+      - /actions/retag-image
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "chore(ci)"
