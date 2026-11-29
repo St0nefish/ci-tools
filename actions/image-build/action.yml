@@ -55,6 +55,9 @@ inputs:
   smoke-args:
     description: "Whitespace separated args passed after the image ref to the smoke script"
     default: ""
+  push:
+    description: "true pushes, smoke-tests and tags :tree-<tree>; false builds into the local daemon, smoke-tests it and pushes nothing (digest output is empty)"
+    default: "true"
 
 outputs:
   digest:
@@ -103,6 +106,7 @@ runs:
     # rebuild overwrite a tag that might exist.
     - name: Reuse an existing build of this tree
       id: existing
+      if: inputs.push == 'true'
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
@@ -117,7 +121,7 @@ runs:
 
     - name: Build and push (staging tag)
       id: build
-      if: steps.existing.outputs.digest == ''
+      if: inputs.push == 'true' && steps.existing.outputs.digest == ''
       uses: docker/build-push-action@v6
       with:
         context: ${{ inputs.context }}
@@ -135,7 +139,7 @@ runs:
         cache-to: ${{ inputs.cache == 'gha' && 'type=gha,mode=max' || inputs.cache == 'registry' && format('type=registry,ref={0},mode=max', inputs.cache-ref || format('{0}:buildcache', inputs.image)) || '' }}
 
     - name: Smoke test the build
-      if: steps.existing.outputs.digest == ''
+      if: inputs.push == 'true' && steps.existing.outputs.digest == ''
       shell: bash
       env:
         REF: ${{ inputs.image }}@${{ steps.build.outputs.digest }}
@@ -151,7 +155,7 @@ runs:
         bash "$script" "$REF" ${args[@]+"${args[@]}"}
 
     - name: Tag the tested build
-      if: steps.existing.outputs.digest == ''
+      if: inputs.push == 'true' && steps.existing.outputs.digest == ''
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
@@ -160,13 +164,59 @@ runs:
         TREE: ${{ inputs.tree }}
       run: '"${ACTION_PATH}/../../scripts/retag.sh" "$IMAGE" "$DIGEST" "tree-${TREE}"'
 
+    # push: false (e.g. an uninitialised template copy that owns no registry name): the
+    # build stays in the local daemon, is smoke-tested, then removed. Nothing is pushed.
+    - name: Build locally (no push)
+      id: local
+      if: inputs.push != 'true'
+      uses: docker/build-push-action@v6
+      with:
+        context: ${{ inputs.context }}
+        file: ${{ inputs.file }}
+        load: true
+        push: false
+        provenance: false
+        build-args: ${{ inputs.build-args }}
+        tags: ${{ inputs.image }}:local-${{ inputs.tree }}
+        labels: |
+          org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          org.opencontainers.image.revision=${{ inputs.tree }}
+          ${{ inputs.version != '' && format('org.opencontainers.image.version={0}', inputs.version) || '' }}
+          ${{ inputs.labels }}
+        cache-from: ${{ inputs.cache == 'registry' && inputs.password != '' && format('type=registry,ref={0}', inputs.cache-ref || format('{0}:buildcache', inputs.image)) || '' }}
+
+    - name: Smoke test the local build
+      if: inputs.push != 'true'
+      shell: bash
+      env:
+        REF: ${{ inputs.image }}:local-${{ inputs.tree }}
+        SMOKE_SCRIPT: ${{ inputs.smoke-script }}
+        SMOKE_ARGS: ${{ inputs.smoke-args }}
+      run: |
+        script="${RUNNER_TEMP}/ci-scripts/${SMOKE_SCRIPT}"
+        if [[ ! -f "$script" ]]; then
+          echo "::error::smoke script ${script} not found; run prepare-tree with a scripts-dir that holds ${SMOKE_SCRIPT}"
+          exit 1
+        fi
+        read -ra args <<<"$SMOKE_ARGS"
+        rc=0
+        bash "$script" "$REF" ${args[@]+"${args[@]}"} || rc=$?
+        docker image rm -f "$REF" >/dev/null 2>&1 || true
+        exit "$rc"
+
     - name: Output the digest
       id: done
       shell: bash
       env:
+        PUSH: ${{ inputs.push }}
         EXISTING: ${{ steps.existing.outputs.digest }}
         BUILT: ${{ steps.build.outputs.digest }}
       run: |
+        if [[ "$PUSH" != "true" ]]; then
+          echo "digest=" >>"$GITHUB_OUTPUT"
+          echo "built=true" >>"$GITHUB_OUTPUT"
+          exit 0
+        fi
         d=${EXISTING:-$BUILT}
         [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no usable digest: '${d}'"; exit 1; }
         echo "digest=${d}" | tee -a "$GITHUB_OUTPUT"

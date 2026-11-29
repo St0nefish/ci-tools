@@ -31,6 +31,7 @@ jobs:
     env:
       IMAGE: localhost:5000/ci-tools-fixture
       FAIL_TREE: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef
+      LOCAL_TREE: cafebabecafebabecafebabecafebabecafebabe
     steps:
       - uses: actions/checkout@v5
       - id: tree
@@ -78,6 +79,18 @@ jobs:
           driver-opts: network=host
           smoke-script: smoke-fail.sh
 
+      - name: A no-push build smoke-tests locally and pushes nothing
+        id: local
+        uses: ./actions/image-build
+        with:
+          image: ${{ env.IMAGE }}
+          tree: ${{ env.LOCAL_TREE }}
+          context: tests/fixture
+          cache: none
+          driver-opts: network=host
+          push: "false"
+          smoke-script: smoke-pass.sh
+
       - name: Assert the results
         env:
           FIRST_DIGEST: ${{ steps.first.outputs.digest }}
@@ -85,6 +98,8 @@ jobs:
           SECOND_DIGEST: ${{ steps.second.outputs.digest }}
           SECOND_BUILT: ${{ steps.second.outputs.built }}
           FAILING: ${{ steps.failing.outcome }}
+          LOCAL_DIGEST: ${{ steps.local.outputs.digest }}
+          LOCAL_TREE: ${{ env.LOCAL_TREE }}
           TREE: ${{ steps.tree.outputs.tree }}
         run: |
           [[ "$FIRST_BUILT" == "true" ]] || { echo "::error::first run did not build"; exit 1; }
@@ -95,4 +110,8 @@ jobs:
           [[ "$FAILING" == "failure" ]] || { echo "::error::failing smoke test outcome was '${FAILING}'"; exit 1; }
           [[ -z "$(scripts/image-digest.sh "${IMAGE}:tree-${FAIL_TREE}")" ]] || { echo "::error::failed build carries :tree-"; exit 1; }
           [[ -n "$(scripts/image-digest.sh "${IMAGE}:build-tree-${FAIL_TREE}")" ]] || { echo "::error::failed build has no staging tag"; exit 1; }
+          [[ -z "$LOCAL_DIGEST" ]] || { echo "::error::no-push build output a digest"; exit 1; }
+          for t in tree-${LOCAL_TREE} build-tree-${LOCAL_TREE} local-${LOCAL_TREE}; do
+            [[ -z "$(scripts/image-digest.sh "${IMAGE}:${t}")" ]] || { echo "::error::no-push build left :${t}"; exit 1; }
+          done
           echo "e2e ok"
