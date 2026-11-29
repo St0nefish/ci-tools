@@ -1,0 +1,82 @@
+name: Prepare tree
+description: >-
+  Check out the tree a pipeline builds: a commit (ref mode) or a PR head merged onto a
+  pinned base commit (merge mode). Asserts the tree hash, and keeps the caller's pipeline
+  scripts aside so PR code never controls scripts that run with credentials.
+
+inputs:
+  ref:
+    description: "Ref mode: the commit to build"
+    default: ""
+  base-sha:
+    description: "Merge mode: the pinned base commit (full sha)"
+    default: ""
+  head-sha:
+    description: "Merge mode: the pinned PR head (full sha)"
+    default: ""
+  tree:
+    description: "The tree hash this run must end up on; the step fails if it differs"
+    required: true
+  scripts-dir:
+    description: "Caller scripts to copy to $RUNNER_TEMP/ci-scripts before any merge; skipped if absent"
+    default: .github/scripts
+
+runs:
+  using: composite
+  steps:
+    - name: Require exactly one of merge mode and ref mode
+      shell: bash
+      env:
+        REF: ${{ inputs.ref }}
+        BASE_SHA: ${{ inputs.base-sha }}
+        HEAD_SHA: ${{ inputs.head-sha }}
+        TREE: ${{ inputs.tree }}
+      run: |
+        if [[ ! "$TREE" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::tree must be a full tree hash, got '${TREE}'"
+          exit 1
+        fi
+        if [[ -n "$BASE_SHA" && -n "$HEAD_SHA" && -z "$REF" ]]; then
+          echo "merge mode: ${HEAD_SHA} onto ${BASE_SHA}, tree ${TREE}"
+        elif [[ -n "$REF" && -z "$BASE_SHA$HEAD_SHA" ]]; then
+          echo "ref mode: ${REF}, tree ${TREE}"
+        else
+          echo "::error::pass either base-sha + head-sha, or ref"
+          exit 1
+        fi
+
+    - uses: actions/checkout@v5
+      with:
+        ref: ${{ inputs.base-sha || inputs.ref }}
+        fetch-depth: ${{ inputs.head-sha == '' && 1 || 0 }}
+        # merge-tree.sh may fetch the PR head, then drops the credentials.
+        persist-credentials: ${{ inputs.head-sha != '' }}
+
+    # The caller's copy, taken before the merge can rewrite the checkout.
+    - name: Keep the caller's pipeline scripts aside
+      shell: bash
+      env:
+        SCRIPTS_DIR: ${{ inputs.scripts-dir }}
+      run: |
+        rm -rf "${RUNNER_TEMP}/ci-scripts"
+        if [[ -d "$SCRIPTS_DIR" ]]; then
+          cp -R "$SCRIPTS_DIR" "${RUNNER_TEMP}/ci-scripts"
+        fi
+
+    - name: Merge the PR onto the pinned base
+      if: inputs.head-sha != ''
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        BASE_SHA: ${{ inputs.base-sha }}
+        HEAD_SHA: ${{ inputs.head-sha }}
+        TREE: ${{ inputs.tree }}
+      run: '"${ACTION_PATH}/../../scripts/merge-tree.sh" "$BASE_SHA" "$HEAD_SHA" "$TREE"'
+
+    - name: Require the expected tree
+      shell: bash
+      env:
+        TREE: ${{ inputs.tree }}
+      run: |
+        got=$(git rev-parse 'HEAD^{tree}')
+        [[ "$got" == "$TREE" ]] || { echo "::error::checkout tree ${got}, expected ${TREE}"; exit 1; }
