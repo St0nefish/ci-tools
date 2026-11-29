@@ -14,6 +14,85 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: shellcheck
-        run: shellcheck scripts/*.sh
+        run: shellcheck scripts/*.sh tests/fixture/*.sh
       - name: actionlint
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color
+
+  # Builds tests/fixture into a throwaway registry:2 service container, so no package is
+  # published anywhere. Covers: build + tag, reuse of an existing tree, and a failing
+  # smoke test leaving no :tree- tag.
+  e2e:
+    runs-on: ubuntu-latest
+    services:
+      registry:
+        image: registry:2
+        ports:
+          - 5000:5000
+    env:
+      IMAGE: localhost:5000/ci-tools-fixture
+      FAIL_TREE: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef
+    steps:
+      - uses: actions/checkout@v5
+      - id: tree
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >>"$GITHUB_OUTPUT"
+
+      - name: Prepare the tree (ref mode), keeping the fixture scripts aside
+        uses: ./actions/prepare-tree
+        with:
+          ref: ${{ github.sha }}
+          tree: ${{ steps.tree.outputs.tree }}
+          scripts-dir: tests/fixture
+
+      - name: Build, smoke-test and tag
+        id: first
+        uses: ./actions/image-build
+        with:
+          image: ${{ env.IMAGE }}
+          tree: ${{ steps.tree.outputs.tree }}
+          version: "0.0.0"
+          context: tests/fixture
+          cache: none
+          driver-opts: network=host
+          smoke-script: smoke-pass.sh
+
+      - name: Run it again, the tree must be reused
+        id: second
+        uses: ./actions/image-build
+        with:
+          image: ${{ env.IMAGE }}
+          tree: ${{ steps.tree.outputs.tree }}
+          context: tests/fixture
+          cache: none
+          driver-opts: network=host
+          smoke-script: smoke-pass.sh
+
+      - name: A failing smoke test must leave no :tree- tag
+        id: failing
+        continue-on-error: true
+        uses: ./actions/image-build
+        with:
+          image: ${{ env.IMAGE }}
+          tree: ${{ env.FAIL_TREE }}
+          context: tests/fixture
+          cache: none
+          driver-opts: network=host
+          smoke-script: smoke-fail.sh
+
+      - name: Assert the results
+        env:
+          FIRST_DIGEST: ${{ steps.first.outputs.digest }}
+          FIRST_BUILT: ${{ steps.first.outputs.built }}
+          SECOND_DIGEST: ${{ steps.second.outputs.digest }}
+          SECOND_BUILT: ${{ steps.second.outputs.built }}
+          FAILING: ${{ steps.failing.outcome }}
+          TREE: ${{ steps.tree.outputs.tree }}
+        run: |
+          [[ "$FIRST_BUILT" == "true" ]] || { echo "::error::first run did not build"; exit 1; }
+          [[ "$SECOND_BUILT" == "false" ]] || { echo "::error::second run rebuilt"; exit 1; }
+          [[ "$FIRST_DIGEST" == "$SECOND_DIGEST" ]] || { echo "::error::digest changed on reuse"; exit 1; }
+          got=$(scripts/image-digest.sh "${IMAGE}:tree-${TREE}")
+          [[ "$got" == "$FIRST_DIGEST" ]] || { echo "::error::tree tag is '${got}', expected ${FIRST_DIGEST}"; exit 1; }
+          [[ "$FAILING" == "failure" ]] || { echo "::error::failing smoke test outcome was '${FAILING}'"; exit 1; }
+          [[ -z "$(scripts/image-digest.sh "${IMAGE}:tree-${FAIL_TREE}")" ]] || { echo "::error::failed build carries :tree-"; exit 1; }
+          [[ -n "$(scripts/image-digest.sh "${IMAGE}:build-tree-${FAIL_TREE}")" ]] || { echo "::error::failed build has no staging tag"; exit 1; }
+          echo "e2e ok"

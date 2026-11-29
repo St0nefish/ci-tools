@@ -1,3 +1,30 @@
 # ci-tools
 
-Shared reusable workflows (and later CI images) for my repos.
+Shared composite actions (with their scripts) for image-build CI. Each action ships its own
+scripts next to it, so a pinned tag fixes both. Callers keep `runs-on`, `permissions`,
+`environment` and triggers in their own workflow.
+
+| Action | Does |
+| --- | --- |
+| `actions/prepare-tree` | Checks out a commit, or a PR head merged onto a pinned base, asserts the tree hash and keeps the caller's scripts aside. |
+| `actions/image-build` | Builds one tree's image under `:build-tree-<tree>`, smoke-tests it with the caller's script, then tags `:tree-<tree>`. Reuses an existing tree image. |
+| `actions/retag-image` | Gives a digest more tags and verifies each names it. |
+
+GitHub callers use `uses: St0nefish/ci-tools/actions/<name>@<tag>`; Gitea callers use
+`uses: https://github.com/St0nefish/ci-tools/actions/<name>@<tag>`. Pin an exact tag.
+
+```yaml
+- uses: St0nefish/ci-tools/actions/prepare-tree@v0.1.0
+  with: { ref: "${{ inputs.ref }}", tree: "${{ inputs.tree }}" }
+- uses: St0nefish/ci-tools/actions/image-build@v0.1.0
+  with:
+    image: ghcr.io/owner/name
+    tree: ${{ inputs.tree }}
+    username: ${{ github.actor }}
+    password: ${{ secrets.GITHUB_TOKEN }}
+    smoke-script: smoke-test-image.sh
+```
+
+Notes: `cache: gha` is unavailable on Gitea and under the `docker` buildx driver (used
+automatically when `DOCKER_HOST` is set, i.e. rootless dind runners); use `cache: registry`
+there. Secrets are passed as inputs, never inherited.

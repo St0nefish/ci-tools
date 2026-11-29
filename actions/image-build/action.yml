@@ -1,0 +1,173 @@
+name: Image build
+description: >-
+  Build one tree's image, smoke-test it, and only then give it `:tree-<tree>`. The build is
+  pushed under `:build-tree-<tree>` first, so nothing that failed the smoke test carries a
+  tag anything reads. An existing `:tree-<tree>` is reused, never rebuilt. Run
+  `prepare-tree` first; the smoke script is the caller's copy it kept aside, so PR code
+  never controls a script that runs with registry credentials.
+
+inputs:
+  image:
+    description: "Image name without a tag, e.g. ghcr.io/owner/name"
+    required: true
+  tree:
+    description: "The tree hash being built (full 40-hex)"
+    required: true
+  version:
+    description: "Optional org.opencontainers.image.version label"
+    default: ""
+  registry:
+    description: "Registry host to log in to"
+    default: ghcr.io
+  username:
+    description: "Registry user; with an empty password, no login is made"
+    default: ""
+  password:
+    description: "Registry password or token"
+    default: ""
+  context:
+    description: "Docker build context"
+    default: .
+  file:
+    description: "Dockerfile path; empty means <context>/Dockerfile"
+    default: ""
+  build-args:
+    description: "Multi-line KEY=VALUE build args (caller supplies e.g. GIT_SHA, RUST_VERSION)"
+    default: ""
+  labels:
+    description: "Extra multi-line image labels; source, revision and version are always set"
+    default: ""
+  cache:
+    description: "gha | registry | none. gha is unavailable on Gitea and under the docker driver"
+    default: gha
+  cache-ref:
+    description: "Registry cache ref when cache=registry; empty means <image>:buildcache"
+    default: ""
+  driver-opts:
+    description: "Multi-line driver options passed to setup-buildx-action"
+    default: ""
+  builder-name:
+    description: "Name for a docker-container builder; empty derives ci-<repo>-<job>-buildx-<run id>"
+    default: ""
+  smoke-script:
+    description: "Smoke script name inside $RUNNER_TEMP/ci-scripts (the copy prepare-tree kept aside)"
+    required: true
+  smoke-args:
+    description: "Whitespace separated args passed after the image ref to the smoke script"
+    default: ""
+
+outputs:
+  digest:
+    description: "Digest that carries :tree-<tree>"
+    value: ${{ steps.done.outputs.digest }}
+  built:
+    description: "true when this run built the image, false when :tree-<tree> already existed"
+    value: ${{ steps.done.outputs.built }}
+
+runs:
+  using: composite
+  steps:
+    # DOCKER_HOST is set on runners with their own rootless dind daemon; it refuses
+    # --privileged, so a docker-container builder cannot boot there and the daemon's own
+    # (docker) driver is used instead.
+    - name: Pick the buildx driver
+      id: driver
+      shell: bash
+      env:
+        BUILDER_NAME: ${{ inputs.builder-name }}
+      run: |
+        if [[ -n "${DOCKER_HOST:-}" ]]; then
+          echo "driver=docker" >>"$GITHUB_OUTPUT"
+          echo "name=" >>"$GITHUB_OUTPUT"
+        else
+          echo "driver=docker-container" >>"$GITHUB_OUTPUT"
+          echo "name=${BUILDER_NAME:-ci-${GITHUB_REPOSITORY#*/}-${GITHUB_JOB}-buildx-${GITHUB_RUN_ID}}" >>"$GITHUB_OUTPUT"
+        fi
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+      with:
+        driver: ${{ steps.driver.outputs.driver }}
+        name: ${{ steps.driver.outputs.name }}
+        driver-opts: ${{ inputs.driver-opts }}
+
+    - name: Log in to the registry
+      if: inputs.password != ''
+      uses: docker/login-action@v3
+      with:
+        registry: ${{ inputs.registry }}
+        username: ${{ inputs.username }}
+        password: ${{ inputs.password }}
+
+    # A registry error is not "not found": image-digest.sh fails on it rather than let a
+    # rebuild overwrite a tag that might exist.
+    - name: Reuse an existing build of this tree
+      id: existing
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        IMAGE: ${{ inputs.image }}
+        TREE: ${{ inputs.tree }}
+      run: |
+        digest=$("${ACTION_PATH}/../../scripts/image-digest.sh" "${IMAGE}:tree-${TREE}")
+        if [[ -n "$digest" ]]; then
+          echo "${IMAGE}:tree-${TREE} already exists (${digest}); not rebuilding."
+        fi
+        echo "digest=${digest}" >>"$GITHUB_OUTPUT"
+
+    - name: Build and push (staging tag)
+      id: build
+      if: steps.existing.outputs.digest == ''
+      uses: docker/build-push-action@v6
+      with:
+        context: ${{ inputs.context }}
+        file: ${{ inputs.file }}
+        push: true
+        provenance: false
+        build-args: ${{ inputs.build-args }}
+        tags: ${{ inputs.image }}:build-tree-${{ inputs.tree }}
+        labels: |
+          org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          org.opencontainers.image.revision=${{ inputs.tree }}
+          ${{ inputs.version != '' && format('org.opencontainers.image.version={0}', inputs.version) || '' }}
+          ${{ inputs.labels }}
+        cache-from: ${{ inputs.cache == 'gha' && 'type=gha' || inputs.cache == 'registry' && format('type=registry,ref={0}', inputs.cache-ref || format('{0}:buildcache', inputs.image)) || '' }}
+        cache-to: ${{ inputs.cache == 'gha' && 'type=gha,mode=max' || inputs.cache == 'registry' && format('type=registry,ref={0},mode=max', inputs.cache-ref || format('{0}:buildcache', inputs.image)) || '' }}
+
+    - name: Smoke test the build
+      if: steps.existing.outputs.digest == ''
+      shell: bash
+      env:
+        REF: ${{ inputs.image }}@${{ steps.build.outputs.digest }}
+        SMOKE_SCRIPT: ${{ inputs.smoke-script }}
+        SMOKE_ARGS: ${{ inputs.smoke-args }}
+      run: |
+        script="${RUNNER_TEMP}/ci-scripts/${SMOKE_SCRIPT}"
+        if [[ ! -f "$script" ]]; then
+          echo "::error::smoke script ${script} not found; run prepare-tree with a scripts-dir that holds ${SMOKE_SCRIPT}"
+          exit 1
+        fi
+        read -ra args <<<"$SMOKE_ARGS"
+        bash "$script" "$REF" ${args[@]+"${args[@]}"}
+
+    - name: Tag the tested build
+      if: steps.existing.outputs.digest == ''
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        IMAGE: ${{ inputs.image }}
+        DIGEST: ${{ steps.build.outputs.digest }}
+        TREE: ${{ inputs.tree }}
+      run: '"${ACTION_PATH}/../../scripts/retag.sh" "$IMAGE" "$DIGEST" "tree-${TREE}"'
+
+    - name: Output the digest
+      id: done
+      shell: bash
+      env:
+        EXISTING: ${{ steps.existing.outputs.digest }}
+        BUILT: ${{ steps.build.outputs.digest }}
+      run: |
+        d=${EXISTING:-$BUILT}
+        [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no usable digest: '${d}'"; exit 1; }
+        echo "digest=${d}" | tee -a "$GITHUB_OUTPUT"
+        if [[ -n "$EXISTING" ]]; then echo "built=false" >>"$GITHUB_OUTPUT"; else echo "built=true" >>"$GITHUB_OUTPUT"; fi
