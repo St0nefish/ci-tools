@@ -89,8 +89,11 @@ git add -- "${files[@]}"
 git -c user.name="$login" -c user.email="$email" commit -q \
   -m "chore(ci): bump ${source} to ${target}" \
   -m "Moves the ${source} action pins from ${older[*]} to ${target}."
-# An empty extraheader drops the checkout's job token, so the push authenticates as the bot.
-git -c "http.${server}/.extraheader=" push -q --force \
+# No PR is open for the branch, so a leftover one (a closed bump PR) is deleted rather than
+# force-pushed over. An empty extraheader drops the checkout's job token, so the push
+# authenticates as the token's user.
+curl -sS -o /dev/null -X DELETE "${auth[@]}" "${api}/repos/${BUMP_REPO}/branches/${branch}" || true
+git -c "http.${server}/.extraheader=" push -q \
   "https://${login}:${BUMP_TOKEN}@${server#*://}/${BUMP_REPO}.git" "HEAD:refs/heads/${branch}"
 
 compare="https://github.com/${source}/compare/${older[0]}...${target}"
