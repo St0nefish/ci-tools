@@ -9,6 +9,7 @@ updates:
       - /actions/prepare-tree
       - /actions/image-build
       - /actions/retag-image
+      - /actions/image-arch
     schedule:
       interval: weekly
     commit-message:
