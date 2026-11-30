@@ -164,7 +164,7 @@ runs:
     - name: Build and push (staging tag)
       id: build
       if: inputs.push == 'true' && steps.existing.outputs.digest == '' && steps.relabel.outputs.digest == ''
-      uses: docker/build-push-action@v6
+      uses: docker/build-push-action@v7
       with:
         context: ${{ inputs.context }}
         file: ${{ inputs.file }}
@@ -234,7 +234,7 @@ runs:
     - name: Build locally (no push)
       id: local
       if: inputs.push != 'true'
-      uses: docker/build-push-action@v6
+      uses: docker/build-push-action@v7
       with:
         context: ${{ inputs.context }}
         file: ${{ inputs.file }}
