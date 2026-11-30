@@ -55,13 +55,16 @@ inputs:
   smoke-args:
     description: "Whitespace separated args passed after the image ref to the smoke script"
     default: ""
+  tag-tree:
+    description: "false stops after the smoke test: the build keeps only :build-tree-<tree>, and the caller promotes it to :tree-<tree> (retag-image) once its own tests pass. An existing :tree-<tree> is still reused"
+    default: "true"
   push:
     description: "true pushes, smoke-tests and tags :tree-<tree>; false builds into the local daemon, smoke-tests it and pushes nothing (digest output is empty)"
     default: "true"
 
 outputs:
   digest:
-    description: "Digest that carries :tree-<tree>"
+    description: "Digest that carries :tree-<tree> (with tag-tree false and a fresh build, the :build-tree-<tree> digest to promote)"
     value: ${{ steps.done.outputs.digest }}
   built:
     description: "true when this run built the image, false when :tree-<tree> already existed"
@@ -155,7 +158,7 @@ runs:
         bash "$script" "$REF" ${args[@]+"${args[@]}"}
 
     - name: Tag the tested build
-      if: inputs.push == 'true' && steps.existing.outputs.digest == ''
+      if: inputs.push == 'true' && inputs.tag-tree == 'true' && steps.existing.outputs.digest == ''
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}

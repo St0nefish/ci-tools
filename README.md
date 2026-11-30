@@ -7,7 +7,7 @@ scripts next to it, so a pinned tag fixes both. Callers keep `runs-on`, `permiss
 | Action | Does |
 | --- | --- |
 | `actions/prepare-tree` | Checks out a commit, or a PR head merged onto a pinned base, asserts the tree hash and keeps the caller's scripts aside. |
-| `actions/image-build` | Builds one tree's image under `:build-tree-<tree>`, smoke-tests it with the caller's script, then tags `:tree-<tree>`. Reuses an existing tree image. `push: "false"` builds and smoke-tests locally and pushes nothing. |
+| `actions/image-build` | Builds one tree's image under `:build-tree-<tree>`, smoke-tests it with the caller's script, then tags `:tree-<tree>`. Reuses an existing tree image. `push: "false"` builds and smoke-tests locally and pushes nothing; `tag-tree: "false"` stops at `:build-tree-<tree>` for the caller to promote with `retag-image` after its own tests. |
 | `actions/retag-image` | Gives a digest more tags and verifies each names it. |
 | `actions/image-arch` | Builds one trusted commit for a single platform (e.g. `linux/arm64` on a native runner), smoke-tests it, and gives it `sha-<commit>-<suffix>` plus suffixed extra tags. Never touches the main image tags. Reuses an existing build. |
 
