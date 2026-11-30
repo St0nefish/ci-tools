@@ -11,7 +11,9 @@
 #   BUMP_VERSION  target tag; empty reads the newest vX.Y.Z tag from the source repository
 #   BUMP_DRY_RUN  true rewrites the files and stops: no commit, push or PR
 #   BUMP_TOKEN, BUMP_REPO (owner/name), BUMP_SERVER (https://host), BUMP_BASE: the PR target,
-#     required unless BUMP_DRY_RUN is true. The token's user authors the commit and the PR.
+#     required unless BUMP_DRY_RUN is true. The token's user opens the PR.
+#   BUMP_AUTHOR, BUMP_AUTHOR_EMAIL  the token's login and the commit email; an empty login is
+#     read from /user, which needs a token with the user scope (a CI bot token usually lacks it)
 # Outputs (GITHUB_OUTPUT): version, changed (true|false), pr-url.
 set -euo pipefail
 
@@ -67,7 +69,10 @@ api="${server}/api/v1"
 branch="ci-tools-${target}"
 auth=(-H "Authorization: token ${BUMP_TOKEN}")
 
-open=$(curl -fsS "${auth[@]}" "${api}/repos/${BUMP_REPO}/pulls?state=open&limit=50")
+open=$(curl -fsS "${auth[@]}" "${api}/repos/${BUMP_REPO}/pulls?state=open&limit=50") || {
+  echo "::error::bump-pins.sh: listing the open PRs of ${BUMP_REPO} failed (the token needs read and write on the repository)" >&2
+  exit 1
+}
 if jq -e --arg b "$branch" 'any(.[]; .head.ref == $b)' <<<"$open" >/dev/null; then
   url=$(jq -r --arg b "$branch" 'first(.[] | select(.head.ref == $b)) | .html_url' <<<"$open")
   echo "a PR for ${target} is already open: ${url}"
@@ -75,13 +80,20 @@ if jq -e --arg b "$branch" 'any(.[]; .head.ref == $b)' <<<"$open" >/dev/null; th
   exit 0
 fi
 
-me=$(curl -fsS "${auth[@]}" "${api}/user")
-login=$(jq -r '.login // empty' <<<"$me")
+login=${BUMP_AUTHOR:-}
+email=${BUMP_AUTHOR_EMAIL:-}
+if [[ -z "$login" ]]; then
+  me=$(curl -fsS "${auth[@]}" "${api}/user") || {
+    echo "::error::bump-pins.sh: reading /user failed (the token likely lacks the user scope); set the author input to the token's login" >&2
+    exit 1
+  }
+  login=$(jq -r '.login // empty' <<<"$me")
+  [[ -n "$email" ]] || email=$(jq -r '.email // empty' <<<"$me")
+fi
 [[ -n "$login" ]] || {
-  echo "::error::bump-pins.sh: the token does not resolve to a user" >&2
+  echo "::error::bump-pins.sh: no author login" >&2
   exit 1
 }
-email=$(jq -r '.email // empty' <<<"$me")
 [[ -n "$email" ]] || email="${login}@noreply.${server#*://}"
 
 git checkout -q -B "$branch"
@@ -101,7 +113,7 @@ pr=$(jq -n --arg h "$branch" --arg b "$BUMP_BASE" \
   --arg t "chore(ci): bump ${source} to ${target}" \
   --arg d "Moves the ${source} action pins from ${older[*]} to ${target}. Changes: ${compare}" \
   '{head: $h, base: $b, title: $t, body: $d}')
-created=$(curl -fsS -X POST "${auth[@]}" -H 'Content-Type: application/json' \
+created=$(curl -sS -X POST "${auth[@]}" -H 'Content-Type: application/json' \
   -d "$pr" "${api}/repos/${BUMP_REPO}/pulls")
 url=$(jq -r '.html_url // empty' <<<"$created")
 [[ -n "$url" ]] || {

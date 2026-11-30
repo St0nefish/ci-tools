@@ -8,7 +8,13 @@ description: >-
 
 inputs:
   token:
-    description: "Gitea token that pushes the branch and opens the PR; its user authors both (required unless dry-run)"
+    description: "Gitea token that pushes the branch and opens the PR (required unless dry-run)"
+    default: ""
+  author:
+    description: "The token's login; empty reads it from /user, which needs the user scope (a CI bot token usually lacks it)"
+    default: ""
+  author-email:
+    description: "Commit email; empty uses the account's, else <login>@noreply.<host>"
     default: ""
   source:
     description: "owner/repo of ci-tools on GitHub"
@@ -50,6 +56,8 @@ runs:
         BUMP_VERSION: ${{ inputs.version }}
         BUMP_DRY_RUN: ${{ inputs.dry-run }}
         BUMP_TOKEN: ${{ inputs.token }}
+        BUMP_AUTHOR: ${{ inputs.author }}
+        BUMP_AUTHOR_EMAIL: ${{ inputs.author-email }}
         BUMP_REPO: ${{ github.repository }}
         BUMP_SERVER: ${{ github.server_url }}
         BUMP_BASE: ${{ inputs.base || github.event.repository.default_branch || 'master' }}
