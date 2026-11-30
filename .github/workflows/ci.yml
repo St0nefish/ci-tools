@@ -91,6 +91,38 @@ jobs:
           push: "false"
           smoke-script: smoke-pass.sh
 
+      - name: A single-platform build gets suffixed tags, and a rerun reuses it
+        id: arch1
+        uses: ./actions/image-arch
+        with:
+          image: ${{ env.IMAGE }}
+          commit: ${{ github.sha }}
+          suffix: alt
+          platform: linux/amd64
+          extra-tags: v0.0.0-alt latest-alt
+          registry: localhost:5000
+          driver-opts: network=host
+          username: ci
+          password: ci
+          context: tests/fixture
+          smoke-script: tests/fixture/smoke-pass.sh
+
+      - name: Run image-arch again
+        id: arch2
+        uses: ./actions/image-arch
+        with:
+          image: ${{ env.IMAGE }}
+          commit: ${{ github.sha }}
+          suffix: alt
+          platform: linux/amd64
+          extra-tags: v0.0.0-alt latest-alt
+          registry: localhost:5000
+          driver-opts: network=host
+          username: ci
+          password: ci
+          context: tests/fixture
+          smoke-script: tests/fixture/smoke-pass.sh
+
       - name: Assert the results
         env:
           FIRST_DIGEST: ${{ steps.first.outputs.digest }}
@@ -100,6 +132,11 @@ jobs:
           FAILING: ${{ steps.failing.outcome }}
           LOCAL_DIGEST: ${{ steps.local.outputs.digest }}
           LOCAL_TREE: ${{ env.LOCAL_TREE }}
+          ARCH1_DIGEST: ${{ steps.arch1.outputs.digest }}
+          ARCH1_BUILT: ${{ steps.arch1.outputs.built }}
+          ARCH2_DIGEST: ${{ steps.arch2.outputs.digest }}
+          ARCH2_BUILT: ${{ steps.arch2.outputs.built }}
+          SHA: ${{ github.sha }}
           TREE: ${{ steps.tree.outputs.tree }}
         run: |
           [[ "$FIRST_BUILT" == "true" ]] || { echo "::error::first run did not build"; exit 1; }
@@ -113,5 +150,11 @@ jobs:
           [[ -z "$LOCAL_DIGEST" ]] || { echo "::error::no-push build output a digest"; exit 1; }
           for t in tree-${LOCAL_TREE} build-tree-${LOCAL_TREE} local-${LOCAL_TREE}; do
             [[ -z "$(scripts/image-digest.sh "${IMAGE}:${t}")" ]] || { echo "::error::no-push build left :${t}"; exit 1; }
+          done
+          [[ "$ARCH1_BUILT" == "true" && "$ARCH2_BUILT" == "false" ]] || { echo "::error::image-arch built=${ARCH1_BUILT}/${ARCH2_BUILT}, expected true/false"; exit 1; }
+          [[ "$ARCH1_DIGEST" == "$ARCH2_DIGEST" ]] || { echo "::error::image-arch digest changed on reuse"; exit 1; }
+          for t in sha-${SHA}-alt v0.0.0-alt latest-alt; do
+            got=$(scripts/image-digest.sh "${IMAGE}:${t}")
+            [[ "$got" == "$ARCH1_DIGEST" ]] || { echo "::error::image-arch :${t} is '${got}', expected ${ARCH1_DIGEST}"; exit 1; }
           done
           echo "e2e ok"
