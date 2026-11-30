@@ -12,7 +12,7 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: shellcheck
         run: shellcheck scripts/*.sh tests/fixture/*.sh
       - name: actionlint
@@ -37,7 +37,7 @@ jobs:
       SRC_B_TREE: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
       SRC_KEY: fixture-inputs
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - id: tree
         run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >>"$GITHUB_OUTPUT"
 
