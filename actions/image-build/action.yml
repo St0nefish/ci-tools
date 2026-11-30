@@ -58,6 +58,12 @@ inputs:
   tag-tree:
     description: "false stops after the smoke test: the build keeps only :build-tree-<tree>, and the caller promotes it to :tree-<tree> (retag-image) once its own tests pass. An existing :tree-<tree> is still reused"
     default: "true"
+  src-key:
+    description: "Optional key of everything that decides the image's bytes, computed by the caller. When :src-<key> exists, that tested image is relabelled for this tree (no compile) instead of built; an image built from source also takes :src-<key> when the key is free"
+    default: ""
+  relabel-lines:
+    description: "Extra Dockerfile lines for a relabel, after FROM and the revision LABEL (e.g. an ENV naming the tree)"
+    default: ""
   push:
     description: "true pushes, smoke-tests and tags :tree-<tree>; false builds into the local daemon, smoke-tests it and pushes nothing (digest output is empty)"
     default: "true"
@@ -69,6 +75,12 @@ outputs:
   built:
     description: "true when this run built the image, false when :tree-<tree> already existed"
     value: ${{ steps.done.outputs.built }}
+  reused:
+    description: "true when the image is a relabel of :src-<key>"
+    value: ${{ steps.done.outputs.reused }}
+  promote-tags:
+    description: "Tags a stage-only caller gives the digest once its tests pass (tree-<tree>, plus src-<key> for a fresh source build whose key is free); empty when :tree-<tree> already existed"
+    value: ${{ steps.tags.outputs.tags }}
 
 runs:
   using: composite
@@ -122,9 +134,36 @@ runs:
         fi
         echo "digest=${digest}" >>"$GITHUB_OUTPUT"
 
+    # Same inputs as an image already built and tested: copy it under this tree's revision
+    # label as the staging tag, compiling nothing. Any doubt (no key, a registry error, a
+    # failed relabel) falls through to a build from source.
+    - name: Reuse an image with the same inputs
+      id: relabel
+      if: inputs.push == 'true' && steps.existing.outputs.digest == '' && inputs.src-key != ''
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        IMAGE: ${{ inputs.image }}
+        TREE: ${{ inputs.tree }}
+        SRC_KEY: ${{ inputs.src-key }}
+        RELABEL_LINES: ${{ inputs.relabel-lines }}
+      run: |
+        scripts="${ACTION_PATH}/../../scripts"
+        base=$("${scripts}/image-digest.sh" "${IMAGE}:src-${SRC_KEY}" || true)
+        digest=""
+        if [[ "$base" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+          echo "${IMAGE}:src-${SRC_KEY} exists (${base}); relabelling it instead of compiling."
+          if "${scripts}/relabel.sh" "$IMAGE" "$base" "build-tree-${TREE}" "$TREE"; then
+            digest=$("${scripts}/image-digest.sh" "${IMAGE}:build-tree-${TREE}" || true)
+          else
+            echo "::warning::relabelling ${base} failed; building from source."
+          fi
+        fi
+        echo "digest=${digest}" >>"$GITHUB_OUTPUT"
+
     - name: Build and push (staging tag)
       id: build
-      if: inputs.push == 'true' && steps.existing.outputs.digest == ''
+      if: inputs.push == 'true' && steps.existing.outputs.digest == '' && steps.relabel.outputs.digest == ''
       uses: docker/build-push-action@v6
       with:
         context: ${{ inputs.context }}
@@ -145,7 +184,7 @@ runs:
       if: inputs.push == 'true' && steps.existing.outputs.digest == ''
       shell: bash
       env:
-        REF: ${{ inputs.image }}@${{ steps.build.outputs.digest }}
+        REF: ${{ inputs.image }}@${{ steps.relabel.outputs.digest || steps.build.outputs.digest }}
         SMOKE_SCRIPT: ${{ inputs.smoke-script }}
         SMOKE_ARGS: ${{ inputs.smoke-args }}
       run: |
@@ -157,15 +196,38 @@ runs:
         read -ra args <<<"$SMOKE_ARGS"
         bash "$script" "$REF" ${args[@]+"${args[@]}"}
 
+    # A relabel never takes :src-<key>: that tag already names the original, and chains of
+    # relabels stay out.
+    - name: Decide the tags
+      id: tags
+      if: inputs.push == 'true' && steps.existing.outputs.digest == ''
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        IMAGE: ${{ inputs.image }}
+        TREE: ${{ inputs.tree }}
+        SRC_KEY: ${{ inputs.src-key }}
+        RELABELLED: ${{ steps.relabel.outputs.digest }}
+      run: |
+        tags="tree-${TREE}"
+        if [[ -n "$SRC_KEY" && -z "$RELABELLED" ]]; then
+          if [[ -z "$("${ACTION_PATH}/../../scripts/image-digest.sh" "${IMAGE}:src-${SRC_KEY}" || true)" ]]; then
+            tags+=" src-${SRC_KEY}"
+          fi
+        fi
+        echo "tags=${tags}" | tee -a "$GITHUB_OUTPUT"
+
     - name: Tag the tested build
       if: inputs.push == 'true' && inputs.tag-tree == 'true' && steps.existing.outputs.digest == ''
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
         IMAGE: ${{ inputs.image }}
-        DIGEST: ${{ steps.build.outputs.digest }}
-        TREE: ${{ inputs.tree }}
-      run: '"${ACTION_PATH}/../../scripts/retag.sh" "$IMAGE" "$DIGEST" "tree-${TREE}"'
+        DIGEST: ${{ steps.relabel.outputs.digest || steps.build.outputs.digest }}
+        TAGS: ${{ steps.tags.outputs.tags }}
+      run: |
+        read -ra tags <<<"$TAGS"
+        "${ACTION_PATH}/../../scripts/retag.sh" "$IMAGE" "$DIGEST" "${tags[@]}"
 
     # push: false (e.g. an uninitialised template copy that owns no registry name): the
     # build stays in the local daemon, is smoke-tested, then removed. Nothing is pushed.
@@ -213,8 +275,10 @@ runs:
       env:
         PUSH: ${{ inputs.push }}
         EXISTING: ${{ steps.existing.outputs.digest }}
-        BUILT: ${{ steps.build.outputs.digest }}
+        BUILT: ${{ steps.relabel.outputs.digest || steps.build.outputs.digest }}
+        RELABELLED: ${{ steps.relabel.outputs.digest }}
       run: |
+        if [[ -n "$RELABELLED" ]]; then echo "reused=true" >>"$GITHUB_OUTPUT"; else echo "reused=false" >>"$GITHUB_OUTPUT"; fi
         if [[ "$PUSH" != "true" ]]; then
           echo "digest=" >>"$GITHUB_OUTPUT"
           echo "built=true" >>"$GITHUB_OUTPUT"
