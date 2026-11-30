@@ -1,0 +1,10 @@
+# Fixture for the bump-pins job in .github/workflows/ci.yml: a caller's workflow with pins
+# that must move (older), must stay (newer, another owner, not ci-tools) and a trailing comment.
+jobs:
+  build:
+    steps:
+      - uses: https://github.com/St0nefish/ci-tools/actions/image-build@v0.4.0
+      - uses: https://github.com/St0nefish/ci-tools/actions/retag-image@v0.5.0 # shared
+      - uses: https://github.com/St0nefish/ci-tools/actions/image-arch@v9.0.0
+      - uses: https://github.com/other/ci-tools/actions/image-build@v0.1.0
+      - uses: actions/checkout@v4.4.0

@@ -18,6 +18,52 @@ jobs:
       - name: actionlint
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color
 
+  # Dry runs of bump-pins against tests/bump-pins: what moves, what stays, a rerun is a no-op,
+  # and the live tag lookup. The PR path needs a Gitea API and runs only in the callers.
+  bump-pins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Move the older pins
+        id: first
+        uses: ./actions/bump-pins
+        with:
+          paths: tests/bump-pins
+          version: v0.6.0
+          dry-run: "true"
+
+      - name: A rerun finds nothing to move
+        id: again
+        uses: ./actions/bump-pins
+        with:
+          paths: tests/bump-pins
+          version: v0.6.0
+          dry-run: "true"
+
+      - name: The newest tag is read from the source repository
+        id: live
+        uses: ./actions/bump-pins
+        with:
+          paths: tests/bump-pins/none # nothing to scan: only the version lookup runs
+          dry-run: "true"
+
+      - name: Assert the results
+        env:
+          FIRST: ${{ steps.first.outputs.changed }}
+          AGAIN: ${{ steps.again.outputs.changed }}
+          LIVE: ${{ steps.live.outputs.version }}
+        run: |
+          set -x
+          f=tests/bump-pins/workflow.yml
+          [[ "$FIRST" == true && "$AGAIN" == false ]]
+          [[ "$LIVE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -qx '      - uses: https://github.com/St0nefish/ci-tools/actions/image-build@v0.6.0' "$f"
+          grep -qx '      - uses: https://github.com/St0nefish/ci-tools/actions/retag-image@v0.6.0 # shared' "$f"
+          grep -qx '      - uses: https://github.com/St0nefish/ci-tools/actions/image-arch@v9.0.0' "$f"
+          grep -qx '      - uses: https://github.com/other/ci-tools/actions/image-build@v0.1.0' "$f"
+          grep -qx '      - uses: actions/checkout@v4.4.0' "$f"
+
   # Builds tests/fixture into a throwaway registry:2 service container, so no package is
   # published anywhere. Covers: build + tag, reuse of an existing tree, and a failing
   # smoke test leaving no :tree- tag.

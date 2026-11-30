@@ -1,0 +1,56 @@
+name: Bump ci-tools pins
+description: >-
+  For Gitea callers, which have no Dependabot: move every pinned ci-tools action ref in the
+  repository's workflows to the newest release tag and open a PR from `ci-tools-<version>`.
+  Never downgrades a pin. Does nothing when the pins are current or that PR is already open,
+  and closes older bump PRs the new one supersedes. Run it on a schedule from the default
+  branch after actions/checkout.
+
+inputs:
+  token:
+    description: "Gitea token that pushes the branch and opens the PR; its user authors both (required unless dry-run)"
+    default: ""
+  source:
+    description: "owner/repo of ci-tools on GitHub"
+    default: St0nefish/ci-tools
+  paths:
+    description: "Files or directories to scan, whitespace separated"
+    default: .gitea/workflows
+  version:
+    description: "Target tag; empty uses the newest vX.Y.Z tag of the source repository"
+    default: ""
+  base:
+    description: "Branch the PR targets; empty uses the repository's default branch"
+    default: ""
+  dry-run:
+    description: "true rewrites the files only: no commit, push or PR"
+    default: "false"
+
+outputs:
+  version:
+    description: "The target tag"
+    value: ${{ steps.bump.outputs.version }}
+  changed:
+    description: "true when any pin was older than the target"
+    value: ${{ steps.bump.outputs.changed }}
+  pr-url:
+    description: "The opened (or already open) PR, empty otherwise"
+    value: ${{ steps.bump.outputs.pr-url }}
+
+runs:
+  using: composite
+  steps:
+    - name: Bump the pins and open the PR
+      id: bump
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        BUMP_SOURCE: ${{ inputs.source }}
+        BUMP_PATHS: ${{ inputs.paths }}
+        BUMP_VERSION: ${{ inputs.version }}
+        BUMP_DRY_RUN: ${{ inputs.dry-run }}
+        BUMP_TOKEN: ${{ inputs.token }}
+        BUMP_REPO: ${{ github.repository }}
+        BUMP_SERVER: ${{ github.server_url }}
+        BUMP_BASE: ${{ inputs.base || github.event.repository.default_branch || 'master' }}
+      run: '"${ACTION_PATH}/../../scripts/bump-pins.sh"'
