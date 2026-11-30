@@ -13,6 +13,9 @@ inputs:
   commit:
     description: "Full commit hash being built"
     required: true
+  revision:
+    description: "org.opencontainers.image.revision label; empty means the commit (pass the tree hash where that is the convention)"
+    default: ""
   suffix:
     description: "Tag suffix naming the platform, e.g. arm64"
     required: true
@@ -109,7 +112,7 @@ runs:
         tags: ${{ inputs.image }}:build-${{ inputs.suffix }}-${{ inputs.commit }}
         labels: |
           org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-          org.opencontainers.image.revision=${{ inputs.commit }}
+          org.opencontainers.image.revision=${{ inputs.revision || inputs.commit }}
           ${{ inputs.labels }}
         cache-from: type=registry,ref=${{ inputs.cache-ref || format('{0}:buildcache-{1}', inputs.image, inputs.suffix) }}
         cache-to: type=registry,ref=${{ inputs.cache-ref || format('{0}:buildcache-{1}', inputs.image, inputs.suffix) }},mode=max
