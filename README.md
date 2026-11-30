@@ -45,9 +45,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: https://github.com/St0nefish/ci-tools/actions/bump-pins@v0.7.0
+      - uses: https://github.com/St0nefish/ci-tools/actions/bump-pins@v0.7.1
         with:
           token: ${{ secrets.GIT_PUSH_TOKEN }}
+          author: homelab-ci # the token's login: a bot token cannot read /user
 ```
 
 Notes: `cache: gha` is unavailable on Gitea and under the `docker` buildx driver (used
