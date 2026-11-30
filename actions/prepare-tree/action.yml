@@ -45,7 +45,7 @@ runs:
           exit 1
         fi
 
-    - uses: actions/checkout@v5
+    - uses: actions/checkout@v7
       with:
         ref: ${{ inputs.base-sha || inputs.ref }}
         fetch-depth: ${{ inputs.head-sha == '' && 1 || 0 }}
