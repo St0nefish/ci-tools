@@ -33,6 +33,9 @@ jobs:
       FAIL_TREE: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef
       LOCAL_TREE: cafebabecafebabecafebabecafebabecafebabe
       STAGE_TREE: 5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e
+      SRC_A_TREE: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      SRC_B_TREE: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      SRC_KEY: fixture-inputs
     steps:
       - uses: actions/checkout@v5
       - id: tree
@@ -118,6 +121,48 @@ jobs:
           image: ${{ env.IMAGE }}
           digest: ${{ steps.stage.outputs.digest }}
           tags: tree-${{ env.STAGE_TREE }}
+
+      - name: A source build with a free key also takes :src-<key>
+        id: srca
+        uses: ./actions/image-build
+        with:
+          image: ${{ env.IMAGE }}
+          tree: ${{ env.SRC_A_TREE }}
+          context: tests/fixture
+          cache: none
+          driver-opts: network=host
+          src-key: ${{ env.SRC_KEY }}
+          smoke-script: smoke-pass.sh
+
+      - name: Another tree with the same key is relabelled, not built
+        id: srcb
+        uses: ./actions/image-build
+        with:
+          image: ${{ env.IMAGE }}
+          tree: ${{ env.SRC_B_TREE }}
+          context: tests/fixture
+          cache: none
+          driver-opts: network=host
+          src-key: ${{ env.SRC_KEY }}
+          relabel-lines: ENV FIXTURE_TREE=${{ env.SRC_B_TREE }}
+          smoke-script: smoke-pass.sh
+
+      - name: Check the source reuse
+        env:
+          A_DIGEST: ${{ steps.srca.outputs.digest }}
+          A_REUSED: ${{ steps.srca.outputs.reused }}
+          B_DIGEST: ${{ steps.srcb.outputs.digest }}
+          B_REUSED: ${{ steps.srcb.outputs.reused }}
+          B_TAGS: ${{ steps.srcb.outputs.promote-tags }}
+        run: |
+          [[ "$A_REUSED" == "false" && "$B_REUSED" == "true" ]] || { echo "::error::reused=${A_REUSED}/${B_REUSED}, expected false/true"; exit 1; }
+          [[ "$(scripts/image-digest.sh "${IMAGE}:src-${SRC_KEY}")" == "$A_DIGEST" ]] || { echo "::error:::src- does not name the source build"; exit 1; }
+          [[ "$(scripts/image-digest.sh "${IMAGE}:tree-${SRC_B_TREE}")" == "$B_DIGEST" ]] || { echo "::error::relabel not tagged :tree-"; exit 1; }
+          [[ "$B_DIGEST" != "$A_DIGEST" ]] || { echo "::error::relabel kept the source digest"; exit 1; }
+          [[ "$B_TAGS" == "tree-${SRC_B_TREE}" ]] || { echo "::error::relabel promote-tags '${B_TAGS}'"; exit 1; }
+          cfg=$(docker buildx imagetools inspect "${IMAGE}@${B_DIGEST}" --format '{{json .Image.Config}}')
+          [[ "$(jq -r '.Labels["org.opencontainers.image.revision"]' <<<"$cfg")" == "$SRC_B_TREE" ]] || { echo "::error::relabel revision label: ${cfg}"; exit 1; }
+          jq -e --arg t "FIXTURE_TREE=${SRC_B_TREE}" '.Env | index($t)' <<<"$cfg" >/dev/null || { echo "::error::relabel-lines ENV missing: ${cfg}"; exit 1; }
 
       - name: A single-platform build gets suffixed tags, and a rerun reuses it
         id: arch1
