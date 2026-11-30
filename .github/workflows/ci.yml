@@ -32,6 +32,7 @@ jobs:
       IMAGE: localhost:5000/ci-tools-fixture
       FAIL_TREE: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef
       LOCAL_TREE: cafebabecafebabecafebabecafebabecafebabe
+      STAGE_TREE: 5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e
     steps:
       - uses: actions/checkout@v5
       - id: tree
@@ -91,6 +92,33 @@ jobs:
           push: "false"
           smoke-script: smoke-pass.sh
 
+      - name: A stage-only build keeps just the staging tag
+        id: stage
+        uses: ./actions/image-build
+        with:
+          image: ${{ env.IMAGE }}
+          tree: ${{ env.STAGE_TREE }}
+          context: tests/fixture
+          cache: none
+          driver-opts: network=host
+          tag-tree: "false"
+          smoke-script: smoke-pass.sh
+
+      - name: No :tree- before the promote
+        env:
+          DIGEST: ${{ steps.stage.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::stage-only output '${DIGEST}'"; exit 1; }
+          [[ -z "$(scripts/image-digest.sh "${IMAGE}:tree-${STAGE_TREE}")" ]] || { echo "::error::stage-only build carries :tree-"; exit 1; }
+          [[ "$(scripts/image-digest.sh "${IMAGE}:build-tree-${STAGE_TREE}")" == "$DIGEST" ]] || { echo "::error::staging tag does not name the output digest"; exit 1; }
+
+      - name: Promote the staged build
+        uses: ./actions/retag-image
+        with:
+          image: ${{ env.IMAGE }}
+          digest: ${{ steps.stage.outputs.digest }}
+          tags: tree-${{ env.STAGE_TREE }}
+
       - name: A single-platform build gets suffixed tags, and a rerun reuses it
         id: arch1
         uses: ./actions/image-arch
@@ -137,6 +165,7 @@ jobs:
           ARCH2_DIGEST: ${{ steps.arch2.outputs.digest }}
           ARCH2_BUILT: ${{ steps.arch2.outputs.built }}
           SHA: ${{ github.sha }}
+          STAGE_DIGEST: ${{ steps.stage.outputs.digest }}
           TREE: ${{ steps.tree.outputs.tree }}
         run: |
           [[ "$FIRST_BUILT" == "true" ]] || { echo "::error::first run did not build"; exit 1; }
@@ -157,4 +186,5 @@ jobs:
             got=$(scripts/image-digest.sh "${IMAGE}:${t}")
             [[ "$got" == "$ARCH1_DIGEST" ]] || { echo "::error::image-arch :${t} is '${got}', expected ${ARCH1_DIGEST}"; exit 1; }
           done
+          [[ "$(scripts/image-digest.sh "${IMAGE}:tree-${STAGE_TREE}")" == "$STAGE_DIGEST" ]] || { echo "::error::promote did not tag :tree-"; exit 1; }
           echo "e2e ok"
