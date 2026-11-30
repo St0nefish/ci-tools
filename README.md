@@ -9,6 +9,7 @@ scripts next to it, so a pinned tag fixes both. Callers keep `runs-on`, `permiss
 | `actions/prepare-tree` | Checks out a commit, or a PR head merged onto a pinned base, asserts the tree hash and keeps the caller's scripts aside. |
 | `actions/image-build` | Builds one tree's image under `:build-tree-<tree>`, smoke-tests it with the caller's script, then tags `:tree-<tree>`. Reuses an existing tree image. `push: "false"` builds and smoke-tests locally and pushes nothing. |
 | `actions/retag-image` | Gives a digest more tags and verifies each names it. |
+| `actions/image-arch` | Builds one trusted commit for a single platform (e.g. `linux/arm64` on a native runner), smoke-tests it, and gives it `sha-<commit>-<suffix>` plus suffixed extra tags. Never touches the main image tags. Reuses an existing build. |
 
 GitHub callers use `uses: St0nefish/ci-tools/actions/<name>@<tag>`; Gitea callers use
 `uses: https://github.com/St0nefish/ci-tools/actions/<name>@<tag>`. Pin an exact tag.
