@@ -1,0 +1,138 @@
+name: Image arch
+description: >-
+  Build one commit as a single-platform image (e.g. linux/arm64 on a native hosted runner),
+  smoke-test it, and give it suffixed tags that never touch the main image's tags. Meant
+  for trusted commits already on the default branch; the commit's checkout is the build
+  context. An existing `:sha-<commit>-<suffix>` is reused, never rebuilt, and the tags
+  are re-applied to it.
+
+inputs:
+  image:
+    description: "Image name without a tag, e.g. ghcr.io/owner/name"
+    required: true
+  commit:
+    description: "Full commit hash being built"
+    required: true
+  suffix:
+    description: "Tag suffix naming the platform, e.g. arm64"
+    required: true
+  platform:
+    description: "Platform to build, e.g. linux/arm64"
+    required: true
+  extra-tags:
+    description: "Whitespace separated tags to add besides sha-<commit>-<suffix>; give them with the suffix already applied"
+    default: ""
+  registry:
+    description: "Registry host to log in to"
+    default: ghcr.io
+  username:
+    description: "Registry user"
+    required: true
+  password:
+    description: "Registry password or token"
+    required: true
+  context:
+    description: "Docker build context"
+    default: .
+  file:
+    description: "Dockerfile path; empty means <context>/Dockerfile"
+    default: ""
+  build-args:
+    description: "Multi-line KEY=VALUE build args"
+    default: ""
+  labels:
+    description: "Extra multi-line image labels"
+    default: ""
+  cache-ref:
+    description: "Registry cache ref; empty means <image>:buildcache-<suffix>"
+    default: ""
+  smoke-script:
+    description: "Path of the smoke script in the checkout; run as <script> <image>@<digest> <smoke-args>"
+    required: true
+  smoke-args:
+    description: "Whitespace separated args passed after the image ref to the smoke script"
+    default: ""
+
+outputs:
+  digest:
+    description: "Digest that carries the tags"
+    value: ${{ steps.done.outputs.digest }}
+  built:
+    description: "true when this run built the image, false when it already existed"
+    value: ${{ steps.done.outputs.built }}
+
+runs:
+  using: composite
+  steps:
+    - name: Log in to the registry
+      uses: docker/login-action@v3
+      with:
+        registry: ${{ inputs.registry }}
+        username: ${{ inputs.username }}
+        password: ${{ inputs.password }}
+
+    - name: Reuse an existing build of this commit
+      id: existing
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        IMAGE: ${{ inputs.image }}
+        COMMIT: ${{ inputs.commit }}
+        SUFFIX: ${{ inputs.suffix }}
+      run: |
+        digest=$("${ACTION_PATH}/../../scripts/image-digest.sh" "${IMAGE}:sha-${COMMIT}-${SUFFIX}")
+        if [[ -n "$digest" ]]; then
+          echo "${IMAGE}:sha-${COMMIT}-${SUFFIX} already exists (${digest}); not rebuilding."
+        fi
+        echo "digest=${digest}" >>"$GITHUB_OUTPUT"
+
+    - name: Set up Docker Buildx
+      if: steps.existing.outputs.digest == ''
+      uses: docker/setup-buildx-action@v3
+
+    - name: Build and push (staging tag)
+      id: build
+      if: steps.existing.outputs.digest == ''
+      uses: docker/build-push-action@v6
+      with:
+        context: ${{ inputs.context }}
+        file: ${{ inputs.file }}
+        platforms: ${{ inputs.platform }}
+        push: true
+        provenance: false
+        build-args: ${{ inputs.build-args }}
+        tags: ${{ inputs.image }}:build-${{ inputs.suffix }}-${{ inputs.commit }}
+        labels: |
+          org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          org.opencontainers.image.revision=${{ inputs.commit }}
+          ${{ inputs.labels }}
+        cache-from: type=registry,ref=${{ inputs.cache-ref || format('{0}:buildcache-{1}', inputs.image, inputs.suffix) }}
+        cache-to: type=registry,ref=${{ inputs.cache-ref || format('{0}:buildcache-{1}', inputs.image, inputs.suffix) }},mode=max
+
+    - name: Smoke test the build
+      if: steps.existing.outputs.digest == ''
+      shell: bash
+      env:
+        REF: ${{ inputs.image }}@${{ steps.build.outputs.digest }}
+        SMOKE_SCRIPT: ${{ inputs.smoke-script }}
+        SMOKE_ARGS: ${{ inputs.smoke-args }}
+      run: |
+        read -ra args <<<"$SMOKE_ARGS"
+        bash "$SMOKE_SCRIPT" "$REF" ${args[@]+"${args[@]}"}
+
+    - name: Tag
+      id: done
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        IMAGE: ${{ inputs.image }}
+        DIGEST: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+        COMMIT: ${{ inputs.commit }}
+        SUFFIX: ${{ inputs.suffix }}
+        EXTRA_TAGS: ${{ inputs.extra-tags }}
+        BUILT: ${{ steps.existing.outputs.digest == '' }}
+      run: |
+        read -ra extra <<<"$EXTRA_TAGS"
+        "${ACTION_PATH}/../../scripts/retag.sh" "$IMAGE" "$DIGEST" "sha-${COMMIT}-${SUFFIX}" ${extra[@]+"${extra[@]}"}
+        echo "digest=${DIGEST}" >>"$GITHUB_OUTPUT"
+        echo "built=${BUILT}" >>"$GITHUB_OUTPUT"
