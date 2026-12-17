@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # bash -c scripts are single-quoted on purpose: $1.. expand inside them
 # Unit tests for the claude-review scripts: spend gate, diff mapping (GitHub position and Gitea
 # line), review validation, posting for both forges (curl is stubbed), fetch (rounds, delta),
 # and the model step's isolation. No network, no forge, no model.

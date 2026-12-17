@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # bash -c scripts are single-quoted on purpose: $1.. expand inside them
 # Unit tests for scripts/merge-gate.sh (and merge-gate-decide.jq): the class decision for all four
 # author classes, stale / dismissed / wrong-reviewer approvals, missing or failing checks, and
 # missing inputs, against GitHub-shaped and Gitea-shaped payloads served by a curl stub.
