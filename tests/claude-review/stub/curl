@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Test double for curl: serves canned files from $STUB_DIR and logs what was sent to $STUB_LOG.
+# URL <api>/<path>?q -> file <METHOD>-<path with / as _>; for a diff Accept header the name gets
+# ".diff" unless the path already ends in it. POST bodies (--data-binary @file) are kept as
+# post-<n>.json, and each request as req-<n> ("METHOD path Authorization-header").
+method=GET
+body=""
+url=""
+accept=""
+auth=""
+while (($#)); do
+  case "$1" in
+    -X) method=$2; shift ;;
+    --data-binary) body=${2#@}; shift ;;
+    -H) case "$2" in Accept:*) accept=$2 ;; Authorization:*) auth=$2 ;; esac; shift ;;
+    http*) url=$1 ;;
+  esac
+  shift
+done
+path=${url#*://stub/api/}
+query=${path#*\?}
+path=${path%%\?*}
+if [[ "$query" =~ (^|&)page=([2-9]|10)(&|$) ]]; then
+  echo "[]"
+  exit 0
+fi
+name=${path//\//_}
+if [[ "$accept" == *diff* && "$name" != *.diff ]]; then name+=".diff"; fi
+n=$(find "$STUB_LOG" -name 'req-*' | wc -l)
+echo "$method $path ${auth}" >"$STUB_LOG/req-$n"
+[[ -n "$body" ]] && cp "$body" "$STUB_LOG/post-$n.json"
+if [[ -f "$STUB_DIR/$method-$name" ]]; then
+  cat "$STUB_DIR/$method-$name"
+  exit 0
+fi
+if [[ "$method" == POST ]]; then
+  echo '{}'
+  exit 0
+fi
+echo "stub: no $method-$name" >&2
+exit 22
