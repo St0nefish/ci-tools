@@ -7,7 +7,8 @@
 #      statuses; write statuses), CR_PR (PR number), MG_OWNERS, MG_REVIEWERS, MG_BOTS, MG_AUTOMATION
 #      (whitespace/comma separated logins; the word `none` means no logins),
 #      MG_REQUIRED (exact names of the checks that must be green), MG_CONTEXT (status name),
-#      MG_DRY_RUN (true: decide, post nothing).
+#      MG_DRY_RUN (true: decide, post nothing), MG_SWEEP (true: gate every open PR; auto: only when
+#      CR_EVENT is `schedule`; anything else: one PR), CR_EVENT (the event name).
 # Outputs: state, class, sha, description.
 set -euo pipefail
 # shellcheck source=scripts/claude-review-lib.sh
@@ -25,6 +26,18 @@ export CR_FORGE=$forge
 
 context=${MG_CONTEXT:-merge-gate}
 [[ -n "${CR_TOKEN:-}" && -n "${CR_REPO:-}" ]] || fail "token and repository are required"
+sweep=${MG_SWEEP:-auto}
+[[ "$sweep" != auto ]] || { [[ "${CR_EVENT:-}" == schedule ]] && sweep=true || sweep=false; }
+if [[ "$sweep" == true ]]; then
+  # Sweep: recompute every open PR on its current head, so approvals, dismissals and stale successes
+  # are caught on a timer when no event fires. One PR failing does not stop the others.
+  mapfile -t prs < <(cr_get_all "repos/${CR_REPO}/pulls?state=open" | jq -r '.[].number')
+  echo "merge-gate: sweep over ${#prs[@]} open pull request(s)"
+  rc=0
+  for n in "${prs[@]}"; do CR_PR=$n MG_SWEEP=false bash "${BASH_SOURCE[0]}" || rc=1; done
+  cr_out state swept
+  exit "$rc"
+fi
 if ! [[ "${CR_PR:-}" =~ ^[0-9]+$ ]]; then
   # A workflow_run event names no PR on Gitea (and none for fork PRs on GitHub), only the head SHA
   # of the run that finished: gate every open PR whose head is that SHA. A push to the default
@@ -37,7 +50,7 @@ if ! [[ "${CR_PR:-}" =~ ^[0-9]+$ ]]; then
     exit 0
   fi
   rc=0
-  for n in "${prs[@]}"; do CR_PR=$n bash "${BASH_SOURCE[0]}" || rc=1; done
+  for n in "${prs[@]}"; do CR_PR=$n MG_SWEEP=false bash "${BASH_SOURCE[0]}" || rc=1; done
   exit "$rc"
 fi
 
@@ -96,6 +109,14 @@ cr_out description "$desc"
 [[ "$state" != skipped ]] || exit 0
 if [[ "${MG_DRY_RUN:-false}" == true ]]; then
   echo "merge-gate: dry run, nothing posted"
+  exit 0
+fi
+# Do not re-post a verdict the status already carries: a sweep would otherwise add one status a
+# tick per PR.
+if jq -e --arg c "$context" --arg s "$state" --arg d "$desc" \
+  '[.statuses[] | select(.context == $c)] | sort_by(.id) | last | select(. != null and ((.state // .status) == $s) and ((.description // "") == $d))' \
+  "$tmp/status.json" >/dev/null; then
+  echo "merge-gate: '${context}' is already ${state} on ${sha:0:7}: not re-posted"
   exit 0
 fi
 jq -n --arg state "$state" --arg context "$context" --arg desc "$desc" \
