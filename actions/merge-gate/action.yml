@@ -1,0 +1,74 @@
+name: Merge gate
+description: >-
+  Computes the merge policy for a pull request's current head SHA and posts it as the commit
+  status `merge-gate`, on GitHub Actions or Gitea Actions. Make that status a required check next
+  to the CI checks and arm the forge's native auto-merge freely: it merges only once the PR
+  author's class rule holds (owner: CI green; bot: CI green plus a reviewer or owner approval;
+  anyone else: CI green plus an owner approval; automation: CI green). Run it from a workflow
+  defined on the base branch. Read the README before using it.
+
+inputs:
+  owner-logins:
+    description: "REQUIRED, no default. Logins of the owner(s): their PRs need only green CI, and only their approval counts for other people's PRs"
+    required: true
+  reviewer-logins:
+    description: "REQUIRED, no default. Logins of the reviewer account(s) whose approval counts for bot PRs. `none` for no logins"
+    required: true
+  bot-logins:
+    description: "REQUIRED, no default. Logins of bots whose PRs need a reviewer or owner approval. `none` for no logins"
+    required: true
+  automation-logins:
+    description: "REQUIRED, no default. Logins of automation whose PRs need only green CI. `none` for no logins"
+    required: true
+  required-checks:
+    description: "REQUIRED, no default. Exact names of the checks that must be green on the head SHA (check-run names on GitHub; status contexts on Gitea, e.g. `CI / test (pull_request)`), comma separated"
+    required: true
+  token:
+    description: "Token that reads the PR, its reviews, check runs and statuses and writes commit statuses. Given only to the gate script"
+    required: true
+  context:
+    description: "Name of the status to post; make this the required check"
+    default: merge-gate
+  pr-number:
+    description: "PR number when the event does not carry one (pull_request, pull_request_target and pull_request_review do; workflow_run on GitHub is read from the event)"
+    default: ""
+  dry-run:
+    description: "true decides and reports but posts no status"
+    default: "false"
+  forge:
+    description: "github, gitea, or auto (Gitea Actions sets GITEA_ACTIONS)"
+    default: auto
+
+outputs:
+  state:
+    description: "success, pending, failure, or skipped (the PR is not open)"
+    value: ${{ steps.gate.outputs.state }}
+  class:
+    description: "The author class: owner, bot, automation, or other"
+    value: ${{ steps.gate.outputs.class }}
+  sha:
+    description: "The head SHA the decision applies to"
+    value: ${{ steps.gate.outputs.sha }}
+
+runs:
+  using: composite
+  steps:
+    - name: Decide and post the merge-gate status
+      id: gate
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        CR_FORGE: ${{ inputs.forge }}
+        CR_API: ${{ github.api_url }}
+        CR_SERVER: ${{ github.server_url }}
+        CR_REPO: ${{ github.repository }}
+        CR_PR: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || inputs.pr-number }}
+        CR_TOKEN: ${{ inputs.token }}
+        MG_OWNERS: ${{ inputs.owner-logins }}
+        MG_REVIEWERS: ${{ inputs.reviewer-logins }}
+        MG_BOTS: ${{ inputs.bot-logins }}
+        MG_AUTOMATION: ${{ inputs.automation-logins }}
+        MG_REQUIRED: ${{ inputs.required-checks }}
+        MG_CONTEXT: ${{ inputs.context }}
+        MG_DRY_RUN: ${{ inputs.dry-run }}
+      run: '"${ACTION_PATH}/../../scripts/merge-gate.sh"'
