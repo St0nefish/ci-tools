@@ -1,0 +1,46 @@
+diff --git a/src/app.sh b/src/app.sh
+index 111..222 100644
+--- a/src/app.sh
++++ b/src/app.sh
+@@ -1,4 +1,5 @@
+ #!/bin/bash
+-echo old
++echo new
++echo extra
+ echo keep
+ echo tail
+@@ -20,3 +21,4 @@ fn
+ a
+ b
++c
+ d
+diff --git a/gone.txt b/gone.txt
+deleted file mode 100644
+index 333..000
+--- a/gone.txt
++++ /dev/null
+@@ -1,2 +0,0 @@
+-x
+-y
+diff --git a/fresh.txt b/fresh.txt
+new file mode 100644
+index 000..444
+--- /dev/null
++++ b/fresh.txt
+@@ -0,0 +1,2 @@
++one
+++++ b/trap.txt
+diff --git a/old.txt b/renamed.txt
+similarity index 90%
+rename from old.txt
+rename to renamed.txt
+index 555..666 100644
+--- a/old.txt
++++ b/renamed.txt
+@@ -1 +1 @@
+-a
++b
+\ No newline at end of file
+diff --git a/img.png b/img.png
+index 777..888 100644
+Binary files a/img.png and b/img.png differ

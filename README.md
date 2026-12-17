@@ -11,6 +11,7 @@ scripts next to it, so a pinned tag fixes both. Callers keep `runs-on`, `permiss
 | `actions/retag-image` | Gives a digest more tags and verifies each names it. |
 | `actions/image-arch` | Builds one trusted commit for a single platform (e.g. `linux/arm64` on a native runner), smoke-tests it, and gives it `sha-<commit>-<suffix>` plus suffixed extra tags. Never touches the main image tags. Reuses an existing build. |
 | `actions/bump-pins` | For Gitea callers: moves the caller's ci-tools pins to the newest tag and opens a PR (see below). |
+| `actions/claude-review` | Reviews a PR with `claude -p` on the owner's subscription when it is labelled, and posts it as a review by a reviewer account, on GitHub or Gitea. Spend-gated; see its README. |
 
 GitHub callers use `uses: St0nefish/ci-tools/actions/<name>@<tag>`; Gitea callers use
 `uses: https://github.com/St0nefish/ci-tools/actions/<name>@<tag>`. Pin an exact tag.

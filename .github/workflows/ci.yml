@@ -14,9 +14,30 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: shellcheck
-        run: shellcheck scripts/*.sh tests/fixture/*.sh
+        run: shellcheck scripts/*.sh tests/fixture/*.sh tests/claude-review/run.sh tests/claude-review/stub/curl
       - name: actionlint
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color
+
+  # Unit tests for actions/claude-review: spend gate, diff mapping for both forges, review
+  # validation, posting, fetch and the model step's isolation. No network, no model.
+  claude-review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash tests/claude-review/run.sh
+      - name: The action loads and its gate skips an event that is not a label request
+        id: skip
+        uses: ./actions/claude-review
+        with:
+          allowed-labelers: nobody
+          allowed-authors: nobody
+          reviewer: nobody
+          reviewer-token: unused
+          claude-oauth-token: unused
+      - name: Nothing was reviewed
+        env:
+          REVIEWED: ${{ steps.skip.outputs.reviewed }}
+        run: '[[ "$REVIEWED" != true ]]'
 
   # Dry runs of bump-pins against tests/bump-pins: what moves, what stays, a rerun is a no-op,
   # and the live tag lookup. The PR path needs a Gitea API and runs only in the callers.

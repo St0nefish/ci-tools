@@ -1,0 +1,138 @@
+name: Claude review
+description: >-
+  Reviews a pull request with `claude -p` on the owner's Claude subscription and posts the result
+  as a review by a dedicated reviewer account, on GitHub Actions or Gitea Actions. Run it from a
+  `pull_request_target` workflow on the `labeled` event (the base branch's workflow definition,
+  so a PR cannot edit the workflow that holds the tokens). It refuses to spend unless the
+  labeller, and for bots the PR author, are on the allow-lists. The model step reads only files
+  fetched into an empty scratch directory and never sees the forge token. Read the README before
+  using it: it bills the Claude account.
+
+inputs:
+  allowed-labelers:
+    description: "REQUIRED, no default. Logins (whitespace or comma separated) whose `claude-review` label may start a review"
+    required: true
+  allowed-authors:
+    description: "REQUIRED, no default. PR authors a labeller outside any-author-labelers may request reviews for (e.g. the bot that opens its own PRs)"
+    required: true
+  any-author-labelers:
+    description: "Labellers in allowed-labelers who may request a review of any PR (the owner opting in a friend's PR); empty means none"
+    default: ""
+  allowed-head-prefix:
+    description: "When set, the PR head branch must start with it (e.g. hermes/)"
+    default: ""
+  label:
+    description: "The label that requests a review"
+    default: claude-review
+  reviewer:
+    description: "Login of the reviewer account that owns reviewer-token; only its earlier reviews count as markers for re-review"
+    required: true
+  reviewer-token:
+    description: "Token of the dedicated reviewer account (read the PR, post reviews and statuses). Never given to the model step"
+    required: true
+  claude-oauth-token:
+    description: "Subscription token from `claude setup-token`. Given only to the model step"
+    required: true
+  model:
+    description: "Model for the review"
+    default: claude-sonnet-5-5
+  max-rounds:
+    description: "Refuse to review a PR more than this many times"
+    default: "3"
+  max-diff-bytes:
+    description: "Fail without spending when the PR diff is larger than this"
+    default: "300000"
+  max-turns:
+    description: "Turn limit for the model run"
+    default: "12"
+  forge:
+    description: "github, gitea, or auto (Gitea Actions sets GITEA_ACTIONS)"
+    default: auto
+
+outputs:
+  reviewed:
+    description: "true when a review was posted"
+    value: ${{ steps.post.outcome == 'success' }}
+  round:
+    description: "The review round (1 for the first review of a PR)"
+    value: ${{ steps.fetch.outputs.round }}
+
+runs:
+  using: composite
+  steps:
+    - name: Spend gate
+      id: gate
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        CR_FORGE: ${{ inputs.forge }}
+        CR_SENDER: ${{ github.event.sender.login }}
+        CR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        CR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        CR_EVENT_LABEL: ${{ github.event.label.name }}
+        CR_EVENT_ACTION: ${{ github.event.action }}
+        CR_LABEL: ${{ inputs.label }}
+        CR_ALLOWED_LABELERS: ${{ inputs.allowed-labelers }}
+        CR_ALLOWED_AUTHORS: ${{ inputs.allowed-authors }}
+        CR_ANY_AUTHOR_LABELERS: ${{ inputs.any-author-labelers }}
+        CR_ALLOWED_HEAD_PREFIX: ${{ inputs.allowed-head-prefix }}
+      run: '"${ACTION_PATH}/../../scripts/claude-review-gate.sh"'
+
+    - name: Refuse API credentials
+      if: steps.gate.outputs.run == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: '"${ACTION_PATH}/../../scripts/claude-review-envcheck.sh"'
+
+    - name: Fetch the PR into a scratch directory
+      id: fetch
+      if: steps.gate.outputs.run == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        CR_FORGE: ${{ steps.gate.outputs.forge }}
+        CR_API: ${{ github.api_url }}
+        CR_SERVER: ${{ github.server_url }}
+        CR_REPO: ${{ github.repository }}
+        CR_PR: ${{ github.event.pull_request.number }}
+        CR_TOKEN: ${{ inputs.reviewer-token }}
+        CR_REVIEWER: ${{ inputs.reviewer }}
+        CR_MAX_ROUNDS: ${{ inputs.max-rounds }}
+        CR_MAX_DIFF_BYTES: ${{ inputs.max-diff-bytes }}
+      run: '"${ACTION_PATH}/../../scripts/claude-review-fetch.sh"'
+
+    - name: Review with claude -p
+      if: steps.gate.outputs.run == 'true' && steps.fetch.outputs.proceed == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        CR_DIR: ${{ steps.fetch.outputs.dir }}
+        CLAUDE_CODE_OAUTH_TOKEN: ${{ inputs.claude-oauth-token }}
+        CR_MODEL: ${{ inputs.model }}
+        CR_MAX_TURNS: ${{ inputs.max-turns }}
+      run: '"${ACTION_PATH}/../../scripts/claude-review-model.sh"'
+
+    - name: Validate and post the review
+      id: post
+      if: steps.gate.outputs.run == 'true' && steps.fetch.outputs.proceed == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        CR_FORGE: ${{ steps.gate.outputs.forge }}
+        CR_API: ${{ github.api_url }}
+        CR_SERVER: ${{ github.server_url }}
+        CR_REPO: ${{ github.repository }}
+        CR_PR: ${{ github.event.pull_request.number }}
+        CR_TOKEN: ${{ inputs.reviewer-token }}
+        CR_DIR: ${{ steps.fetch.outputs.dir }}
+        CR_HEAD_SHA: ${{ steps.fetch.outputs.head-sha }}
+        CR_ROUND: ${{ steps.fetch.outputs.round }}
+      run: '"${ACTION_PATH}/../../scripts/claude-review-post.sh"'
+
+    - name: Remove the scratch directory
+      if: always() && steps.fetch.outputs.dir != ''
+      shell: bash
+      env:
+        CR_DIR: ${{ steps.fetch.outputs.dir }}
+      run: rm -rf -- "$CR_DIR"
