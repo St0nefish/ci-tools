@@ -65,6 +65,7 @@ cd "$dir"
 # stdin; it execs `timeout`, which kills claude (and, after 30 s more, SIGKILLs it) when the run
 # exceeds CR_TIMEOUT. stdin is closed for claude itself: print mode would append piped input.
 rc=0
+# shellcheck disable=SC2016 # the bash -c script is single-quoted on purpose
 out=$(env -i PATH="$PATH" HOME="$dir/home" TMPDIR="$dir" CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 DISABLE_TELEMETRY=1 \
   bash -c 'IFS= read -r CLAUDE_CODE_OAUTH_TOKEN; export CLAUDE_CODE_OAUTH_TOKEN; to=$1; shift; exec timeout --kill-after=30s "$to" "$@" </dev/null' \
   _ "$timeout_s" "$claude" "${args[@]}" <<<"$CLAUDE_CODE_OAUTH_TOKEN") || rc=$?
