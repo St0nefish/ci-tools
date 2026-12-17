@@ -140,6 +140,10 @@ ok "gate: no sender does not run" gate_skips '' hermes-bot
 ok "gate: an unlabeled event does not run" gate_skips stonefish friend CR_EVENT_ACTION=unlabeled
 ok "gate: a missing action does not run" gate_skips stonefish friend CR_EVENT_ACTION=
 ok "gate: another label does not run" gate_skips stonefish friend CR_EVENT_LABEL=bug
+ok "gate: gitea label_updated with the label added runs" gate_runs stonefish friend CR_EVENT_ACTION=label_updated CR_EVENT_LABEL= CR_EVENT_ADDED_LABELS=bug,claude-review
+ok "gate: gitea label_updated without the label added does not run" gate_skips stonefish friend CR_EVENT_ACTION=label_updated CR_EVENT_LABEL= CR_EVENT_ADDED_LABELS=bug
+ok "gate: gitea label_updated that only removed the label does not run" gate_skips stonefish friend CR_EVENT_ACTION=label_updated CR_EVENT_LABEL= CR_EVENT_ADDED_LABELS=
+ok "gate: gitea label_updated honours the labeller allow-list" gate_skips mallory hermes-bot CR_EVENT_ACTION=label_updated CR_EVENT_LABEL= CR_EVENT_ADDED_LABELS=claude-review
 ok "gate: a missing event label does not run" gate_skips stonefish friend CR_EVENT_LABEL=
 HEAD_REF=hermes/fix
 ok "gate: matching head prefix runs" gate_runs hermes-bot hermes-bot CR_ALLOWED_HEAD_PREFIX=hermes/

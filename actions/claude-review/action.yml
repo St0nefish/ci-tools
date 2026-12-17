@@ -71,6 +71,7 @@ runs:
         CR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
         CR_EVENT_LABEL: ${{ github.event.label.name }}
         CR_EVENT_ACTION: ${{ github.event.action }}
+        CR_EVENT_ADDED_LABELS: ${{ join(github.event.changes.added_labels.*.name, ',') }}
         CR_LABEL: ${{ inputs.label }}
         CR_ALLOWED_LABELERS: ${{ inputs.allowed-labelers }}
         CR_ALLOWED_AUTHORS: ${{ inputs.allowed-authors }}
