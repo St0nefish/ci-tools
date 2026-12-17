@@ -25,7 +25,8 @@ watcher: the `claude-review` label is the trigger, the runner does the work.
 5. **Posts** a validated review pinned to the head SHA, plus an informational `claude-review`
    commit status. The review ends in `<!-- claude-review sha=<head> round=<n> -->`, which the next
    round reads (from the reviewer's own reviews only) to review just the delta. The head is read
-   again right before posting: if it moved, nothing is posted and the run ends cleanly.
+   again right before posting: if it moved, nothing is posted, a counted failure notice is left (the
+   model had run) and the run ends cleanly.
 6. **On failure** (after the fetch) a comment by the reviewer says so on the PR. A run that spent
    (the model step or the post step failed) ends the comment in a marker, and the next run counts
    it as a round, so a PR whose runs keep failing still reaches `max-rounds`.
@@ -216,6 +217,8 @@ tag and calls them directly). The contract:
   not land). If the model or post step fails, run `claude-review-fail.sh` with `CR_COUNTED=true`,
   `CR_ROUND`, `CR_HEAD_SHA` and a short `CR_REASON`, as the action does; otherwise the failed run is not
   counted. If fetch fails before any spend, call it with `CR_COUNTED=false`.
+- Without `GITHUB_OUTPUT` and `CR_OUTPUT_FILE` the `name=value` output lines share stdout with the
+  `::notice::` / `::error::` log lines: set `CR_OUTPUT_FILE`, or filter on the output names.
 - Tunables: `CR_TIMEOUT`, `CR_MAX_BUDGET_USD`, `CR_PROTECTED_PATHS`, `CR_MAX_ROUNDS`,
   `CR_MAX_DIFF_BYTES`, `CR_MAX_DELTA_COMMITS`, `CR_CURL_CONNECT_TIMEOUT`, `CR_CURL_MAX_TIME`,
   `CR_CURL_RETRIES`, `CR_POST_ATTEMPTS`.

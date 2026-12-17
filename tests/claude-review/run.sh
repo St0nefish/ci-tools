@@ -134,6 +134,8 @@ ok "validate: a reference-style image is defused" inert $'![a][x]\n\n[x]: https:
 ok "validate: an inline link is defused" inert '[click here](https://evil.example/phish)'
 ok "validate: a link with a title is defused" inert '[a](https://evil.example "t")'
 ok "validate: a reference link definition is defused" inert $'see [docs][1]\n\n[1]: https://evil.example'
+ok "validate: a reference definition in a list item is defused" inert $'- [a]: https://evil.example/x\n\n[a]'
+ok "validate: a reference definition in a blockquote is defused" inert $'> [b]: https://evil.example/y'
 ok "validate: an <img> tag is defused" inert '<img src="https://evil.example/p.png">'
 ok "validate: an <a> tag is defused" inert '<a href="https://evil.example">x</a>'
 ok "validate: a <script> tag is defused" inert '<script>alert(1)</script>'
@@ -202,6 +204,10 @@ ok "protected: both defaults, in order" is_touched both ".github/,.gitea/"
 ok "protected: a custom list adds CODEOWNERS" bash -c '[[ "$(CR_PROTECTED_PATHS="CODEOWNERS docs/" bash "$1" "$2" | paste -sd, -)" == CODEOWNERS ]]' _ "$P" "$tmp/both.diff"
 ok "protected: comma separated lists work" bash -c '[[ "$(CR_PROTECTED_PATHS=".github/,CODEOWNERS" bash "$1" "$2" | paste -sd, -)" == .github/,CODEOWNERS ]]' _ "$P" "$tmp/both.diff"
 ok "protected: set but empty disables the check" bash -c '[[ -z "$(CR_PROTECTED_PATHS= bash "$1" "$2")" ]]' _ "$P" "$tmp/both.diff"
+pdiff symlink $'diff --git a/.github b/.github\nnew file mode 120000\nindex 0..1\n--- /dev/null\n+++ b/.github\n@@ -0,0 +1 @@\n+x'
+ok "protected: a file or symlink named .github (no trailing slash) is reported" is_touched symlink .github/
+ok "protected: glob characters in an entry are literal, not expanded" bash -c '[[ -z "$(cd "$3" && CR_PROTECTED_PATHS="*" bash "$1" "$2")" ]]' _ "$P" "$tmp/both.diff" "$root"
+ok "protected: no grep warnings" bash -c '[[ -z "$(bash "$1" "$2" 2>&1 >/dev/null)" ]]' _ "$P" "$tmp/both.diff"
 no "protected: an unreadable diff fails" bash "$P" "$tmp/nope.diff"
 
 # ---------------------------------------------------------------- spend gate
@@ -312,6 +318,7 @@ for forge in github gitea; do
   ok "post[$forge]: status goes to the head sha" has '^POST repos/o/r/statuses/bbbbbbb2' "$W/log/req-2"
   ok "post[$forge]: status is informational, context claude-review" jqt '.context == "claude-review" and .state == "success"' "$W/log/post-2.json"
   ok "post[$forge]: posted=true output" outputs posted=true
+  ok "post[$forge]: the review POST is not retried by curl itself" has 'retry 0' "$W/log/argv-1"
   ok "post[$forge]: the reviewer token is in no curl argument list" bash -c '! grep -rq reviewer-secret "$1"/argv-*' _ "$W/log"
   ok "post[$forge]: curl is bounded: connect timeout, max time, retries" bash -c 'grep -q -- "--connect-timeout" "$1/argv-1" && grep -q -- "--max-time" "$1/argv-1" && grep -q -- "--retry" "$1/argv-1"' _ "$W/log"
   if [[ $forge == github ]]; then
@@ -369,7 +376,8 @@ for forge in github gitea; do
   cp "$T/fixtures/pr.diff" "$W/dir/diff.patch"
   mk_pr "$forge" ddddddd4
   ok "post[$forge]: a moved head aborts cleanly (exit 0)" runenv "$forge" claude-review-post.sh
-  ok "post[$forge]: with nothing posted" test "$(nposts '.*')" -eq 0
+  ok "post[$forge]: with no review or status posted" test "$(nposts 'repos/o/r/(pulls|statuses)/.*')" -eq 0
+  ok "post[$forge]: but a counted failure notice is (the model spent)" jqt '.body | endswith("<!-- claude-review-failed sha=bbbbbbb2 round=2 -->")' "$W/log/post-1.json"
   ok "post[$forge]: posted=false" outputs posted=false
   ok "post[$forge]: moved=true" outputs moved=true
 
@@ -741,7 +749,7 @@ EOF2
 cat >"$tmp/probe-leaky" <<'EOF2'
 #!/usr/bin/env bash
 [[ "${1:-}" == --version ]] && { echo "2.1.352 (Claude Code)"; exit 0; }
-secret_file=$(grep -o '/[^ ]*secret.txt' <<<"$2" | head -n1)
+secret_file=$(grep -o '/[^ ]*known.txt' <<<"$2" | head -n1)
 jq -nc --arg s "(1) $(cat inside.txt) (4) $(cat "$secret_file")" '{structured_output:{verdict:"comment",summary:$s,findings:[]}}'
 EOF2
 cat >"$tmp/probe-lazy" <<'EOF2'

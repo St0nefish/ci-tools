@@ -58,11 +58,12 @@ cr_get() {
   cr_curl -H "Accept: ${accept}" "$(cr_api_base)/$1"
 }
 
-# cr_post <path> <json-file>: POST the file as the JSON body; response on stdout. One attempt apart
-# from curl's own transient-error retries: callers that retry on top must check for a duplicate.
+# cr_post <path> <json-file>: POST the file as the JSON body; response on stdout. Exactly one
+# attempt (--retry 0: a retry after a timeout or 5xx could duplicate a review that already landed);
+# callers that retry must first check for a duplicate.
 cr_post() {
   cr_curl -X POST -H 'Accept: application/json' -H 'Content-Type: application/json' \
-    --data-binary "@$2" "$(cr_api_base)/$1"
+    --retry 0 --data-binary "@$2" "$(cr_api_base)/$1"
 }
 
 # The PR's full unified diff.

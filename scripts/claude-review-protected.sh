@@ -11,13 +11,19 @@ set -euo pipefail
 diff=${1:?diff.patch}
 [[ -r "$diff" ]] || { echo "::error::claude-review: cannot read ${diff}" >&2; exit 1; }
 paths=${CR_PROTECTED_PATHS-.github/ .gitea/}
+set -f # entries are literal prefixes, never globs
 for p in $(tr ',' ' ' <<<"$paths"); do
   p=${p#./}
   p=${p#/}
   [[ -n "$p" ]] || continue
-  re=$(sed 's/[][\.*^$+?(){}|/]/\\&/g' <<<"$p")
-  if grep -qE "^(diff --git \"?a/|--- \"?a/|\+\+\+ \"?b/|rename (from|to) \"?|copy (from|to) \"?)${re}" "$diff" ||
-    grep -qE "^diff --git .* \"?b/${re}" "$diff"; then
-    echo "$p"
+  entry=$p
+  p=${p%/} # the entry itself (a file or symlink named .github) and anything under it
+  [[ -n "$p" ]] || continue
+  # shellcheck disable=SC2001
+  re=$(sed 's/[][\.*^$+?(){}|]/\\&/g' <<<"$p")
+  end='(/|"| |$)'
+  if grep -qE "^(diff --git \"?a/|--- \"?a/|\+\+\+ \"?b/|rename (from|to) \"?|copy (from|to) \"?)${re}${end}" "$diff" ||
+    grep -qE "^diff --git .* \"?b/${re}${end}" "$diff"; then
+    echo "$entry"
   fi
 done

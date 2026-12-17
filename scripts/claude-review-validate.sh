@@ -16,7 +16,7 @@
 #     so it is folded into the summary instead of dropped;
 #   - the text is defused: @mentions (so the review cannot ping people), raw HTML and HTML comments
 #     (`<` before a tag, `/`, `!` or `?`, which also stops a forged re-review marker), Markdown
-#     images (`![`), inline links and images (`](`) and reference definitions (`[x]: url`). Nothing
+#     images (`![`), inline links and images (`](`) and reference definitions (every `]:`). Nothing
 #     the model writes can make a reader's browser fetch a URL; bare URLs stay as plain text (a
 #     forge may turn one into a clickable link, which is never fetched on its own).
 # Output: {"verdict", "summary", "comments": [{"path","line","position","body"}]}
@@ -40,7 +40,7 @@ jq -c --slurpfile map "$map" --argjson touched "$touched" '
     | gsub("<(?=[A-Za-z/!?])"; "<\u200b")
     | gsub("!\\["; "!\u200b[")
     | gsub("\\]\\s*\\("; "]\u200b(")
-    | gsub("(?m)(?<s>^[ \t]*\\[[^\\]\n]*\\]):"; "\(.s)\u200b:");
+    | gsub("\\]:"; "]\u200b:");
   def leak: (.. | strings | select(test("sk-ant-[A-Za-z0-9_-]{10,}"))) | fail("output contains a token-like string");
 
   (if type == "object" then . else fail("not an object") end)

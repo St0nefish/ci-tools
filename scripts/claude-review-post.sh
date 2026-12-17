@@ -11,8 +11,8 @@
 # The review summary ends with `<!-- claude-review sha=<head> round=<n> -->`, which the next
 # round reads (from the reviewer's reviews only) to review just the delta.
 # A PR that touches protected paths is never approved: the verdict is downgraded to a comment.
-# If the PR head is no longer CR_HEAD_SHA, nothing is posted and the script exits 0: the review would
-# be pinned to a commit that is no longer the head.
+# If the PR head is no longer CR_HEAD_SHA, nothing is posted (the review would be pinned to a commit
+# that is no longer the head) and the script exits 0 after posting a counted failure notice.
 set -euo pipefail
 # shellcheck source=scripts/claude-review-lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/claude-review-lib.sh"
@@ -56,6 +56,10 @@ if [[ "$current" != "$CR_HEAD_SHA" ]]; then
   echo "::notice::claude-review: the head moved from ${CR_HEAD_SHA} to ${current:-?} during the review; nothing posted (label again to review the new head)"
   cr_out posted false
   cr_out moved true
+  # The model already ran, so this attempt spent: record it as a counted failure notice, or a bot
+  # that keeps pushing while reviews run would spend without ever reaching the round cap.
+  CR_COUNTED=true CR_REASON="the head moved during the review, so it was not posted" \
+    bash "$here/claude-review-fail.sh"
   exit 0
 fi
 
