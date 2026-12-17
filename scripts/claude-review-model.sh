@@ -39,3 +39,5 @@ jq -e '.structured_output | type == "object"' <<<"$out" >/dev/null ||
   { echo "::error::claude-review: the model returned no structured output" >&2; exit 1; }
 jq '.structured_output' <<<"$out" >"$dir/review.json"
 jq -r '"model run: cost_usd=\(.total_cost_usd // "?") turns=\(.num_turns // "?")"' <<<"$out" || true
+# Tool calls the permission rules refused (tool name and the file or pattern only), for the job log.
+jq -r '(.permission_denials // [])[] | "permission denied: \(.tool_name) \(.tool_input.file_path // .tool_input.pattern // "" | .[0:120])"' <<<"$out" || true

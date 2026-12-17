@@ -13,7 +13,7 @@
 # steps are skipped; no token is read here.
 #
 # Env: CR_FORGE (github|gitea|auto: auto reads GITEA_ACTIONS), CR_SENDER, CR_AUTHOR, CR_HEAD_REF, CR_ALLOWED_LABELERS, CR_ALLOWED_AUTHORS,
-#      CR_ANY_AUTHOR_LABELERS, CR_ALLOWED_HEAD_PREFIX, CR_LABEL, CR_EVENT_LABEL, CR_EVENT_ACTION (must be labeled). Outputs: run, forge.
+#      CR_ANY_AUTHOR_LABELERS, CR_ALLOWED_HEAD_PREFIX, CR_LABEL, CR_EVENT_LABEL, CR_EVENT_ACTION (labeled, or Gitea's label_updated), CR_EVENT_ADDED_LABELS (comma separated; Gitea). Outputs: run, forge.
 set -euo pipefail
 # shellcheck source=scripts/claude-review-lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/claude-review-lib.sh"
@@ -51,9 +51,17 @@ deny() {
 }
 
 [[ -n "$sender" && -n "$author" ]] || deny "the event carries no labeller or PR author"
-[[ "${CR_EVENT_ACTION:-}" == labeled ]] || deny "the event is not a labeling"
+# GitHub: action `labeled` with the label in .label.name. Gitea 1.26: action `label_updated` (also
+# sent when a label is removed) with the labels in .changes.added_labels, and no .label.
 label=${CR_LABEL:-claude-review}
-[[ "${CR_EVENT_LABEL:-}" == "$label" ]] || deny "the event label is not '${label}'"
+case "${CR_EVENT_ACTION:-}" in
+  labeled) [[ "${CR_EVENT_LABEL:-}" == "$label" ]] || deny "the event label is not '${label}'" ;;
+  label_updated)
+    mapfile -t added < <(tr ',' '\n' <<<"${CR_EVENT_ADDED_LABELS:-}")
+    in_list "$label" "${added[@]}" || deny "'${label}' was not added by this event"
+    ;;
+  *) deny "the event is not a labeling" ;;
+esac
 in_list "$sender" "${labelers[@]}" || deny "'${sender}' may not request a review"
 if ! in_list "$sender" "${anyauthor[@]}" && ! in_list "$author" "${authors[@]}"; then
   deny "'${sender}' may only request reviews of PRs by: ${authors[*]}"

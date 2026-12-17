@@ -95,6 +95,20 @@ jobs:
 
 The runner must have `bash`, `curl`, `jq`, `awk` and the `claude` CLI on `PATH`.
 
+### Gitea differences (observed on 1.26.2)
+
+- The `labeled` event arrives with `action: label_updated`, no `label` field, and the labels in
+  `changes.added_labels` (`sender.login` is present). The action's gate handles it; in your job
+  `if:` use `contains(github.event.changes.added_labels.*.name, 'claude-review')` instead of
+  `github.event.label.name == 'claude-review'`. Removing a label sends the same action, with
+  `changes.removed_labels`, so the `if:` must test the added list.
+- `uses:` needs the full URL (`https://github.com/St0nefish/ci-tools/actions/claude-review@<sha>`).
+- The `ci-base` runner image has no `claude` CLI; install it in a step before the action (for
+  example `npm install -g --prefix "$RUNNER_TEMP/claude" @anthropic-ai/claude-code`, then add its
+  `bin` to `$GITHUB_PATH`).
+- A workflow-level `concurrency` group keyed on the PR number is shared by every label change on
+  that PR, so labelling or unlabelling anything else cancels a review in flight.
+
 ## Reviewer account
 
 Use a dedicated account, not the bot that opens PRs. GitHub: a machine user (a PAT with pull-request
