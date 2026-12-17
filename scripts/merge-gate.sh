@@ -25,7 +25,21 @@ export CR_FORGE=$forge
 
 context=${MG_CONTEXT:-merge-gate}
 [[ -n "${CR_TOKEN:-}" && -n "${CR_REPO:-}" ]] || fail "token and repository are required"
-[[ "${CR_PR:-}" =~ ^[0-9]+$ ]] || fail "no pull request number in this event (pr-number)"
+if ! [[ "${CR_PR:-}" =~ ^[0-9]+$ ]]; then
+  # A workflow_run event names no PR on Gitea (and none for fork PRs on GitHub), only the head SHA
+  # of the run that finished: gate every open PR whose head is that SHA. A push to the default
+  # branch matches no PR and is not an error.
+  [[ "${CR_HEAD_SHA:-}" =~ ^[0-9a-f]{7,64}$ ]] || fail "no pull request number in this event (pr-number)"
+  mapfile -t prs < <(cr_get_all "repos/${CR_REPO}/pulls?state=open" | jq -r --arg s "$CR_HEAD_SHA" '.[] | select(.head.sha == $s) | .number')
+  if ((${#prs[@]} == 0)); then
+    echo "merge-gate: no open pull request has head ${CR_HEAD_SHA:0:7}: nothing to do"
+    cr_out state skipped
+    exit 0
+  fi
+  rc=0
+  for n in "${prs[@]}"; do CR_PR=$n bash "${BASH_SOURCE[0]}" || rc=1; done
+  exit "$rc"
+fi
 
 # list <name> <value>: logins as a JSON array; empty is an error, `none` is an explicit empty list.
 list() {

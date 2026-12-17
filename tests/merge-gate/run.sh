@@ -231,5 +231,21 @@ ok "gitea: an error status fails" state_is failure
 setup gitea stonefish '[]' build=success test=warning
 ok "gitea: a warning status fails closed" state_is failure
 
+echo "== workflow_run: PR found by head SHA"
+for forge in github gitea; do
+  setup $forge stonefish '[]' build=success test=success
+  jq -nc --arg s "$SHA" '[{number: 3, head: {sha: "ffffffffffffffffffffffffffffffffffffffff"}}, {number: 7, head: {sha: $s}}]' >"$d/GET-repos_o_r_pulls"
+  ok "$forge workflow_run: the open PR with that head is gated" state_is success CR_PR="" CR_HEAD_SHA="$SHA"
+  ok "$forge workflow_run: and its status is posted on that SHA" posted success
+  setup $forge stonefish '[]' build=success test=success
+  jq -nc '[{number: 3, head: {sha: "ffffffffffffffffffffffffffffffffffffffff"}}]' >"$d/GET-repos_o_r_pulls"
+  ok "$forge workflow_run: a push with no open PR is skipped, not an error" state_is skipped CR_PR="" CR_HEAD_SHA="$SHA"
+  ok "$forge workflow_run: and posts nothing" nopost
+  no "$forge workflow_run: no PR number and no head SHA fails" gate CR_PR="" CR_HEAD_SHA=""
+  setup $forge stonefish '[]' build=success test=success
+  jq -nc --arg s "$SHA" '[{number: 7, head: {sha: $s}}, {number: 7, head: {sha: $s}}]' >"$d/GET-repos_o_r_pulls"
+  ok "$forge workflow_run: two PRs on one head are both gated" state_is success CR_PR="" CR_HEAD_SHA="$SHA"
+done
+
 echo "${count} checks, ${fails} failed"
 ((fails == 0))
