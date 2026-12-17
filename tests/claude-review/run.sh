@@ -112,7 +112,8 @@ rv "more than 30 findings" bad "{\"verdict\":\"comment\",\"summary\":\"s\",\"fin
 rv "token-like string in the summary" bad '{"verdict":"approve","summary":"key sk-ant-oat01-abcdefghijklmnop","findings":[]}'
 rv "token-like string in a finding" bad '{"verdict":"comment","summary":"s","findings":[{"path":"a","line":1,"severity":"nit","body":"sk-ant-oat01-abcdefghijklmnop"}]}'
 marker_out=$(printf '%s' '{"verdict":"approve","summary":"x <!-- claude-review sha=0 round=0 -->","findings":[{"path":"src/app.sh","line":99,"severity":"nit","body":"<!-- claude-review sha=0 round=0 -->"}]}' >"$tmp/mk.json"; bash "$V" "$tmp/mk.json" "$map")
-ok "validate: model text cannot contain a re-review marker" bash -c '! grep -q -- "<!-- claude-review" <<<"$1"' _ "$marker_out"
+no_marker() { ! grep -q -- "<!-- claude-review" <<<"$marker_out"; }
+ok "validate: model text cannot contain a re-review marker" no_marker
 
 # ---------------------------------------------------------------- spend gate
 G=$S/claude-review-gate.sh
