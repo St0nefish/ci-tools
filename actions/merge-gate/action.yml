@@ -32,6 +32,9 @@ inputs:
   pr-number:
     description: "PR number when the event does not carry one (pull_request, pull_request_target and pull_request_review do; workflow_run on GitHub is read from the event)"
     default: ""
+  sweep:
+    description: "true gates every open PR, false only the PR of the event, auto (default) sweeps on a `schedule` event. Run a scheduled sweep so approvals, dismissals and stale successes are recomputed with no event"
+    default: auto
   dry-run:
     description: "true decides and reports but posts no status"
     default: "false"
@@ -41,7 +44,7 @@ inputs:
 
 outputs:
   state:
-    description: "success, pending, failure, or skipped (the PR is not open)"
+    description: "success, pending, failure, skipped (the PR is not open), or swept (a sweep ran; the per-PR states are in the log)"
     value: ${{ steps.gate.outputs.state }}
   class:
     description: "The author class: owner, bot, automation, or other"
@@ -71,5 +74,7 @@ runs:
         MG_AUTOMATION: ${{ inputs.automation-logins }}
         MG_REQUIRED: ${{ inputs.required-checks }}
         MG_CONTEXT: ${{ inputs.context }}
+        CR_EVENT: ${{ github.event_name }}
+        MG_SWEEP: ${{ inputs.sweep }}
         MG_DRY_RUN: ${{ inputs.dry-run }}
       run: '"${ACTION_PATH}/../../scripts/merge-gate.sh"'

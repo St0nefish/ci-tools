@@ -247,5 +247,36 @@ for forge in github gitea; do
   ok "$forge workflow_run: two PRs on one head are both gated" state_is success CR_PR="" CR_HEAD_SHA="$SHA"
 done
 
+echo "== sweep and idempotent posting"
+for forge in github gitea; do
+  mkpulls() { jq -nc --arg s "$SHA" '[{number: 7, head: {sha: $s}}]' >"$d/GET-repos_o_r_pulls"; }
+  setup $forge stonefish '[]' build=success test=success
+  mkpulls
+  ok "$forge sweep: gates every open PR with no PR number" state_is swept CR_PR="" MG_SWEEP=true
+  ok "$forge sweep: and posts each verdict" posted success
+  setup $forge stonefish '[]' build=success test=success
+  mkpulls
+  ok "$forge sweep: auto sweeps on a schedule event" state_is swept CR_PR="" CR_EVENT=schedule
+  ok "$forge sweep: and posts the verdict" posted success
+  setup $forge stonefish '[]' build=success test=success
+  ok "$forge sweep: auto on another event gates the one PR" state_is success CR_EVENT=pull_request
+  setup $forge stonefish '[]' build=success test=success
+  echo '[]' >"$d/GET-repos_o_r_pulls"
+  ok "$forge sweep: an empty repo list is a clean no-op" state_is swept CR_PR="" MG_SWEEP=true
+  setup $forge hermes-bot "[$(ap 1 claude-reviewer "$SHA" '{"dismissed":true}')]" "${green[@]}"
+  mkpulls
+  ok "$forge sweep: a dismissed approval turns the gate pending" state_is swept CR_PR="" MG_SWEEP=true
+  ok "$forge sweep: pending is posted" posted pending
+  # idempotence: a status with the same state and description is not posted again
+  setup $forge stonefish '[]' build=success test=success
+  jq -nc --arg s "$SHA" '{total_count: 3, statuses: [{id: 1, context: "build", state: "success", status: "success"}, {id: 2, context: "test", state: "success", status: "success"}, {id: 3, context: "merge-gate", state: "success", status: "success", description: "owner PR: policy met"}]}' >"$d/${P}_commits_${SHA}_status"
+  [[ $forge == github ]] && jq -nc '{total_count: 0, check_runs: []}' >"$d/${P}_commits_${SHA}_check-runs"
+  ok "$forge post: an unchanged verdict is not re-posted" state_is success
+  ok "$forge post: and nothing is sent" nopost
+  jq -nc --arg s "$SHA" '{total_count: 3, statuses: [{id: 1, context: "build", state: "success", status: "success"}, {id: 2, context: "test", state: "success", status: "success"}, {id: 3, context: "merge-gate", state: "success", status: "success", description: "owner PR: policy met"}, {id: 4, context: "merge-gate", state: "pending", status: "pending", description: "waiting for x"}]}' >"$d/${P}_commits_${SHA}_status"
+  ok "$forge post: the latest status decides, so a newer pending is overwritten" state_is success
+  ok "$forge post: and the new verdict is sent" posted success
+done
+
 echo "${count} checks, ${fails} failed"
 ((fails == 0))
