@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# merge-gate: computes the merge policy for one PR head SHA and posts it as a commit status.
+# Fails closed: bad configuration, unreadable API data or an unknown author never yields success,
+# and a non-zero exit leaves the required status missing, which blocks the merge.
+#
+# Env: CR_FORGE (github|gitea|auto), CR_API, CR_SERVER, CR_REPO, CR_TOKEN (read PRs, checks and
+#      statuses; write statuses), CR_PR (PR number), MG_OWNERS, MG_REVIEWERS, MG_BOTS, MG_AUTOMATION
+#      (whitespace/comma separated logins; the word `none` means no logins),
+#      MG_REQUIRED (exact names of the checks that must be green), MG_CONTEXT (status name),
+#      MG_DRY_RUN (true: decide, post nothing).
+# Outputs: state, class, sha, description.
+set -euo pipefail
+# shellcheck source=scripts/claude-review-lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/claude-review-lib.sh"
+here=$(dirname "${BASH_SOURCE[0]}")
+
+fail() { echo "::error::merge-gate: $1" >&2; exit 1; }
+
+forge=${CR_FORGE:-auto}
+if [[ "$forge" == auto ]]; then
+  [[ "${GITEA_ACTIONS:-}" == true ]] && forge=gitea || forge=github
+fi
+[[ "$forge" == github || "$forge" == gitea ]] || fail "forge must be github, gitea or auto"
+export CR_FORGE=$forge
+
+context=${MG_CONTEXT:-merge-gate}
+[[ -n "${CR_TOKEN:-}" && -n "${CR_REPO:-}" ]] || fail "token and repository are required"
+[[ "${CR_PR:-}" =~ ^[0-9]+$ ]] || fail "no pull request number in this event (pr-number)"
+
+# list <name> <value>: logins as a JSON array; empty is an error, `none` is an explicit empty list.
+list() {
+  local items
+  mapfile -t items < <(cr_list "$2")
+  ((${#items[@]} > 0)) || fail "$1 is required and must not be empty (write 'none' for no logins)"
+  if [[ "${items[0]}" == none && ${#items[@]} -eq 1 ]]; then echo '[]'; else printf '%s\n' "${items[@]}" | jq -R . | jq -sc .; fi
+}
+owners=$(list owner-logins "${MG_OWNERS:-}")
+reviewers=$(list reviewer-logins "${MG_REVIEWERS:-}")
+bots=$(list bot-logins "${MG_BOTS:-}")
+autos=$(list automation-logins "${MG_AUTOMATION:-}")
+[[ "$owners" != '[]' ]] || fail "owner-logins must name at least one login"
+mapfile -t req < <(tr ',' '\n' <<<"${MG_REQUIRED:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//;/^$/d')
+((${#req[@]} > 0)) || fail "required-checks is required and must not be empty"
+required=$(printf '%s\n' "${req[@]}" | jq -R . | jq -sc .)
+jq -e --arg c "$context" 'index($c) | not' <<<"$required" >/dev/null || fail "required-checks must not include the gate's own status '${context}'"
+# A login in two lists would blur the classes: refuse.
+jq -ne --argjson a "$owners" --argjson b "$reviewers" --argjson c "$bots" --argjson d "$autos" \
+  '[$a[], $b[], $c[], $d[]] | (length == (unique | length))' >/dev/null || fail "a login appears in more than one of the owner, reviewer, bot and automation lists"
+
+tmp=$(mktemp -d)
+trap 'rm -rf -- "${tmp:?}"' EXIT
+
+cr_get "repos/${CR_REPO}/pulls/${CR_PR}" >"$tmp/pr.json"
+sha=$(jq -er '.head.sha' "$tmp/pr.json")
+[[ "$sha" =~ ^[0-9a-f]{7,64}$ ]] || fail "unexpected head SHA '${sha}'"
+cr_get_all "repos/${CR_REPO}/pulls/${CR_PR}/reviews" >"$tmp/reviews.json"
+
+if [[ "$forge" == github ]]; then
+  cr_get "repos/${CR_REPO}/commits/${sha}/check-runs?per_page=100" >"$tmp/runs.json"
+  jq -e '(.total_count // 0) <= (.check_runs | length)' "$tmp/runs.json" >/dev/null || fail "more check runs than one page: refusing to guess"
+else
+  echo '{"check_runs":[]}' >"$tmp/runs.json"
+fi
+cr_get "repos/${CR_REPO}/commits/${sha}/status?per_page=100&limit=50" >"$tmp/status.json"
+jq -e '(.total_count // 0) <= (.statuses | length)' "$tmp/status.json" >/dev/null || fail "more statuses than one page: refusing to guess"
+jq -n --slurpfile r "$tmp/runs.json" --slurpfile s "$tmp/status.json" \
+  '{check_runs: ($r[0].check_runs // []), statuses: ($s[0].statuses // [])}' >"$tmp/checks.json"
+
+jq -n --slurpfile pr "$tmp/pr.json" --slurpfile rv "$tmp/reviews.json" --slurpfile ch "$tmp/checks.json" \
+  --argjson owners "$owners" --argjson reviewers "$reviewers" --argjson bots "$bots" --argjson autos "$autos" \
+  --argjson required "$required" -f "${here}/merge-gate-decide.jq" >"$tmp/decision.json"
+
+state=$(jq -r '.state' "$tmp/decision.json")
+class=$(jq -r '.class' "$tmp/decision.json")
+desc=$(jq -r '.description' "$tmp/decision.json" | cut -c1-140)
+echo "merge-gate: ${class} PR, head ${sha:0:7}: ${state}: ${desc}"
+cr_out state "$state"
+cr_out class "$class"
+cr_out sha "$sha"
+cr_out description "$desc"
+
+[[ "$state" != skipped ]] || exit 0
+if [[ "${MG_DRY_RUN:-false}" == true ]]; then
+  echo "merge-gate: dry run, nothing posted"
+  exit 0
+fi
+jq -n --arg state "$state" --arg context "$context" --arg desc "$desc" \
+  '{state: $state, context: $context, description: $desc}' >"$tmp/post.json"
+cr_post "repos/${CR_REPO}/statuses/${sha}" "$tmp/post.json" >/dev/null
+echo "merge-gate: posted '${context}' ${state} on ${sha:0:7}"
