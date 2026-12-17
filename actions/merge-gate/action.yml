@@ -63,6 +63,7 @@ runs:
         CR_SERVER: ${{ github.server_url }}
         CR_REPO: ${{ github.repository }}
         CR_PR: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || inputs.pr-number }}
+        CR_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         CR_TOKEN: ${{ inputs.token }}
         MG_OWNERS: ${{ inputs.owner-logins }}
         MG_REVIEWERS: ${{ inputs.reviewer-logins }}
