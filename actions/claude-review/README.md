@@ -16,19 +16,29 @@ watcher: the `claude-review` label is the trigger, the runner does the work.
    subscription).
 3. **Fetches** the PR (title, body, diff, your reviewer's earlier marked reviews and, from round 2,
    the diff since the last reviewed commit) into an empty scratch directory, with the reviewer token.
+   The diff is read between two reads of the PR head; if a push lands meanwhile it stops before any
+   spend.
 4. **Model step.** `claude -p` runs in that directory with only the subscription token in its
    environment (`env -i`), read-only tools (`Read,Grep,Glob`), `--setting-sources user`, no MCP, no
-   Bash, no `--bare` (bare mode cannot use the subscription). It never sees the forge token.
+   Bash, no `--bare` (bare mode cannot use the subscription). It never sees the forge token. The run
+   is bounded by `model-timeout-seconds` and, if you set it, `max-budget-usd`.
 5. **Posts** a validated review pinned to the head SHA, plus an informational `claude-review`
    commit status. The review ends in `<!-- claude-review sha=<head> round=<n> -->`, which the next
-   round reads (from the reviewer's own reviews only) to review just the delta.
+   round reads (from the reviewer's own reviews only) to review just the delta. The head is read
+   again right before posting: if it moved, nothing is posted and the run ends cleanly.
+6. **On failure** (after the fetch) a comment by the reviewer says so on the PR. A run that spent
+   (the model step or the post step failed) ends the comment in a marker, and the next run counts
+   it as a round, so a PR whose runs keep failing still reaches `max-rounds`.
 
 Verdict: any `blocking` finding gives `REQUEST_CHANGES`; otherwise `APPROVE` (or `COMMENT` when the
-model had only suggestions). The model's own verdict is never trusted past that.
+model had only suggestions). The model's own verdict is never trusted past that. **A PR that touches
+a protected path (`protected-paths`, default `.github/ .gitea/`) is never approved**: an approval is
+downgraded to `COMMENT` with a note, so a prompt-injected PR cannot earn an approval for changes to
+CI or other trusted paths. Add `CODEOWNERS` or CI scripts to the list if the approval gates a merge.
 
 The commit status is **display only, not a gate**: Gitea matches required statuses by name and
-anyone with code-write access can post one, and GitHub can pin a status source only to an App. Gate
-merges on the reviewer's approval.
+anyone with code-write access can post one. (GitHub is believed to be able to pin a required check to
+one GitHub App; that is from memory and **unverified** here.) Gate merges on the reviewer's approval.
 
 ## Inputs
 
@@ -43,15 +53,19 @@ merges on the reviewer's approval.
 | `reviewer-token` | **required** | Reviewer account token: read the PR, post reviews and statuses. |
 | `claude-oauth-token` | **required** | `claude setup-token` token. Given to the model step only. |
 | `model` | `claude-sonnet-5-5` | |
-| `max-rounds` | `3` | Reviews per PR; later labels are skipped. |
+| `max-rounds` | `3` | Attempts per PR, posted reviews and failed runs that spent alike; later labels are skipped. |
 | `max-diff-bytes` | `300000` | Larger diffs fail before any spend. |
 | `max-turns` | `12` | Turn limit of the model run. |
-| `forge` | `auto` | `github`, `gitea`, or `auto` (Gitea Actions sets `GITEA_ACTIONS`). |
+| `max-budget-usd` | empty | Spend cap of one model run (`--max-budget-usd`; the CLI can pass it slightly). Empty: none. |
+| `model-timeout-seconds` | `900` | Wall-clock limit of the model run; claude is killed past it and the run counts as failed. |
+| `protected-paths` | `.github/ .gitea/` | Prefixes (space or comma separated) whose change makes the review a `COMMENT`, never an approval. Empty turns the check off. |
+| `forge` | `auto` | `github`, `gitea`, or `auto` (Actions sets `GITEA_ACTIONS` / `GITHUB_ACTIONS`). |
 
 The event fields (labeller, PR author, head branch, label, PR number) are read inside the action
 from the forge's event payload, so a caller cannot forget to pass them.
 
-Outputs: `reviewed` (a review was posted), `round`.
+Outputs: `reviewed` (a review was posted), `round`. All requests to the forge have a connect timeout,
+a total timeout and bounded retries, and the tokens are never in a command line.
 
 ## Caller workflow
 
@@ -112,7 +126,10 @@ The runner must have `bash`, `curl`, `jq`, `awk` and the `claude` CLI on `PATH`.
 ## Reviewer account
 
 Use a dedicated account, not the bot that opens PRs. GitHub: a machine user (a PAT with pull-request
-write; a GitHub App is only needed to pin a status source). Gitea: a user with read collaborator access
+write; a GitHub App would only be needed to pin a status source to it, which is **unverified**, from
+memory). The account also reads and writes PR comments (failure notices are comments, and the round
+count reads them): on GitHub that is the same pull-request or issue write; on Gitea give the token
+`write:issue` as well. Gitea: a user with read collaborator access
 on the repository and a token with `write:repository` (review posting needs that scope; merging still
 needs repository write permission, so a read-only collaborator cannot merge). Both can still `APPROVE`:
 make sure branch protection counts only the approvals you intend.
@@ -122,13 +139,37 @@ make sure branch protection counts only the approvals you intend.
 - `claude -p` runs from an empty scratch directory, never a checkout of the PR head: under `-p` a
   repository's own `.claude/settings.json` hooks and `.mcp.json` servers load with no trust prompt.
 - Diff, title, body and earlier findings are untrusted input, fetched from the forge API into files.
-- The model gets `env -i` plus the subscription token and a scratch `HOME`: no forge token, no API keys,
-  no other runner secrets. Tools are `Read(./**),Grep,Glob` (reads scoped to the scratch dir, `/proc`, `/etc`, `/home` denied); `Bash`, `Edit`, `Write`, web tools denied. The validator also rejects any output containing a token-like `sk-ant-` string.
+- The model gets `env -i` plus the subscription token and a scratch `HOME`: no forge token, no API
+  keys, no other runner secrets. The token reaches it through stdin and a shell builtin, so it is in no
+  process's argument list.
+- **File tools.** The scratch `HOME`'s user settings turn on
+  `permissions.blockReadsOutsideWorkingDirectories` (Claude Code 2.1.257 or newer; the key is present
+  in the installed 2.1.352 and in the docs), so Read, Grep and Glob refuse paths outside the scratch
+  directory. Bare `Grep` and `Glob` are allowed and cannot be scoped by a rule (a path cannot be
+  matched for them), so on an older CLI that setting does not apply, a warning is logged, and reads
+  outside the scratch directory rest on the deny list alone: `Read(//proc,etc,home,root,var,run,srv,mnt,workspace/**)`,
+  which the docs describe as a best-effort application to Grep and Glob. A deny entry does not cover
+  a scratch directory under those trees, nor a sibling temp directory.
+  `Bash`, `Edit`, `Write`, `Task`, `NotebookEdit` and the web tools are denied.
+  **What was and was not verified:** `Read` outside the working directory was refused in the Gitea
+  PoC (before the setting existed). That Grep and Glob are refused with this setting is **not yet
+  verified live**: run `CLAUDE_CODE_OAUTH_TOKEN=... bash tests/claude-review/probe-confinement.sh`
+  (a few cents) after any Claude Code upgrade; it plants a canary file in a sibling temp directory and
+  fails if Read, Grep or Glob reach it, with a positive control inside the scratch directory.
+- The review text is the one channel out. The validator rejects `sk-ant-` strings, but a 40-character
+  forge token looks like a SHA and cannot be pattern-blocked, so confinement is the real defence.
 - The posting step validates the model's JSON (exact fields, size caps, finding positions must exist in
-  the diff, mentions and HTML comments defused, so model text cannot forge the re-review marker) and the model never holds a token. Findings on lines outside the diff go
-  into the summary instead of being dropped.
+  the diff) and the model never holds a token. Text is defused before it is posted: `@mentions`, raw
+  HTML and HTML comments (so model text cannot forge the re-review marker or render markup),
+  Markdown images (`![`), inline links and images (`](`) and reference definitions, so nothing in the
+  review can make a reader's browser fetch a URL. Bare URLs stay as text and may be auto-linked by the
+  forge (a link, never fetched on its own). Findings on lines outside the diff go into the summary
+  instead of being dropped.
 - Re-review pre-seeds the earlier findings and the delta instead of `--resume`: session files do not
-  survive ephemeral runners, and resuming would carry a hostile PR's text between rounds.
+  survive ephemeral runners, and resuming would carry a hostile PR's text between rounds. The delta is
+  the concatenation of the per-commit diffs after the last review (merge commits skipped, and not
+  used when it is over `max-diff-bytes`, over 50 commits, or the reviewed commit is gone: then the
+  whole diff is reviewed with the earlier findings).
 
 ## Billing
 
@@ -138,7 +179,13 @@ make sure branch protection counts only the approvals you intend.
 - `CLAUDE_CODE_OAUTH_TOKEN` (one year, from `claude setup-token`) authenticates with the subscription.
   `--bare` ignores it, so the action never uses `--bare`.
 - With usage credits enabled on the account, usage past the plan limit can spend credits; turn them off
-  for a hard cap. The round cap, the per-PR concurrency group and the job timeout limit the rest.
+  for a hard cap.
+- What bounds spend: `max-rounds` bounds the **attempts per PR**, counting posted reviews and failed
+  runs that had spent (a failure notice carries a marker); `max-budget-usd` caps one run (approximately:
+  the CLI can pass it) and `model-timeout-seconds` its time. The product of the two is an upper bound
+  per PR. There is **no per-repository or daily cap**, and the count lives in PR comments by the
+  reviewer: if posting the failure notice itself fails (the forge is down), that run goes uncounted.
+  The per-PR concurrency group and the job timeout only limit parallel and runaway runs.
 - Whether per-PR automated review is covered by the consumer terms is ambiguous. The owner decided
   (2026-12-17, homelab-admin #322) to proceed assuming it runs on the subscription, with API credits as
   the fallback.
@@ -149,21 +196,56 @@ make sure branch protection counts only the approvals you intend.
 
 - GitHub inline comments use the diff `position`; Gitea uses the file line number (`new_position`).
   Both come from one parse of the PR diff (`scripts/claude-review-diffmap.sh`).
-- Round 2 diffs are built from the PR's commits after the last reviewed SHA; a rewritten history falls
-  back to the full diff.
+- Round 2 diffs are built from the PR's commits after the last reviewed SHA (merge commits skipped);
+  a rewritten history, too large a delta or too many commits falls back to a full review.
+- Failure notices and round counting use the PR's issue comments (`issues/<n>/comments` on both forges).
+  The counted marker is `<!-- claude-review-failed sha=<head> round=<n> -->`, read only from the
+  reviewer's own comments.
 
-## Unverified (needs a live scratch repo on each forge)
+## Running outside Actions
 
-- End-to-end runs on both forges (label, review posted as the reviewer, re-review sees only the delta).
-- Gitea `pull_request_target` + `labeled` delivering secrets, and its `labeled` payload naming who
-  applied the label (`sender`); the gate depends on it.
-- GitHub's counting of `\ No newline at end of file` in `position`; a reviewer APPROVE pinned to a commit
-  behind the head (undocumented on GitHub).
-- The exact `claude` flags against the installed CLI version (`--allowedTools`, `--disallowedTools`,
-  `--json-schema`, `structured_output`, `--setting-sources`).
-- Per-commit diff endpoints used for the delta (`git/commits/<sha>.diff` on Gitea).
-- That Gitea lists a PR's commits newest first (read from its source; the action reverses them), and that the `Read(./**)` permission rule keeps the model inside the scratch directory (the token-string check is the backstop).
-- Pagination: reviews and commits are read up to 10 pages (1000 items).
-- The billing check above.
+The scripts also run outside GitHub and Gitea Actions (the off-forge pr-gate daemon pins ci-tools by
+tag and calls them directly). The contract:
 
-Tests: `bash tests/claude-review/run.sh` (no network, no model; curl and claude are stubbed).
+- Set `CR_FORGE` to `github` or `gitea`. `auto` reads `GITEA_ACTIONS` / `GITHUB_ACTIONS` and **fails**
+  when neither is set rather than guess.
+- Outputs (`proceed`, `dir`, `head-sha`, `round`, `posted`, `run`, `forge`) go to `$GITHUB_OUTPUT` when
+  set, else `$CR_OUTPUT_FILE`, else stdout as `name=value` lines.
+- Order: `claude-review-fetch.sh` (needs `CR_REVIEWER`), `claude-review-model.sh`,
+  `claude-review-post.sh` (pass `CR_REVIEWER` too, so a failed POST can be retried after checking it did
+  not land). If the model or post step fails, run `claude-review-fail.sh` with `CR_COUNTED=true`,
+  `CR_ROUND`, `CR_HEAD_SHA` and a short `CR_REASON`, as the action does; otherwise the failed run is not
+  counted. If fetch fails before any spend, call it with `CR_COUNTED=false`.
+- Tunables: `CR_TIMEOUT`, `CR_MAX_BUDGET_USD`, `CR_PROTECTED_PATHS`, `CR_MAX_ROUNDS`,
+  `CR_MAX_DIFF_BYTES`, `CR_MAX_DELTA_COMMITS`, `CR_CURL_CONNECT_TIMEOUT`, `CR_CURL_MAX_TIME`,
+  `CR_CURL_RETRIES`, `CR_POST_ATTEMPTS`.
+
+## Verified, and what is not
+
+**Settled by the Gitea 1.26.2 PoC** (`stonefish/ci-poc`, homelab-admin #322): the `label_updated`
+payload and its `sender`; secrets under `pull_request_target`; the workflow taken from the base branch;
+a stale APPROVE behind the head is accepted and marked stale; `new_position` semantics (a bad position
+gives HTTP 500 and a dangling PENDING review); the `claude -p` flags and `structured_output`
+(`--allowedTools`, `--disallowedTools`, `--json-schema`, `--setting-sources`); `Read` scoping by a
+direct prompt; that Gitea lists a PR's commits newest first and serves the per-commit diff at
+`git/commits/<sha>.diff`; round 1, owner, bot and non-owner gating, a re-review delta of one commit and
+the round cap.
+
+**Still unverified:**
+
+- The whole GitHub side: diff `position`, an APPROVE pinned behind the head, check runs, labelling
+  through `pull_request_target`, `\ No newline at end of file` counting in `position`, and the
+  `parents` field of the commits list that the merge-commit skip reads (assumed from the usual
+  API shape, never checked live on either forge).
+- Grep and Glob confinement with `blockReadsOutsideWorkingDirectories` (the probe above), and the
+  setting's behaviour on a CLI older than 2.1.257.
+- Multi-commit deltas (unit-tested with a stub, never run live), and the failure paths live: the
+  failure-notice step (`if: failure()` and `steps.<id>.outcome` on Gitea Actions), a failed POST, a
+  timeout.
+- That the reviewer token can read and write PR comments on each forge with the scopes above.
+- Whether per-PR automated review is covered by the terms and whether `-p` shares the interactive
+  weekly window (see Billing).
+- A GitHub App pinning a required check source (mentioned above; from memory).
+
+Tests: `bash tests/claude-review/run.sh` (no network, no model; curl and claude are stubbed). The live
+confinement probe is separate: `tests/claude-review/probe-confinement.sh`.

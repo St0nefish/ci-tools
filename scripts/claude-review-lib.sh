@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# Shared helpers for the claude-review scripts. Source it; it sets nothing on its own.
+# Shared helpers for the claude-review and merge-gate scripts. Source it; it sets nothing on its own.
+# The scripts run in Actions and also outside it (the off-forge pr-gate daemon), so nothing here may
+# assume a GitHub Actions environment: see cr_resolve_forge and cr_out.
 #
 # Env used by the helpers:
-#   CR_FORGE   github | gitea
+#   CR_FORGE   github | gitea | auto (auto reads GITEA_ACTIONS / GITHUB_ACTIONS; outside Actions it
+#              must be set explicitly)
 #   CR_SERVER  https://host of the forge (gitea) ; ignored for github unless CR_API is unset on GHES
 #   CR_API     API base URL override (tests point it at a stub); default derived from the forge
 #   CR_REPO    owner/name
-#   CR_TOKEN   reviewer token (sent as `Authorization: token`)
+#   CR_TOKEN   forge token (sent as `Authorization: token`; never in curl's argv, see cr_curl)
+#   CR_CURL_CONNECT_TIMEOUT (10), CR_CURL_MAX_TIME (60), CR_CURL_RETRIES (3): curl bounds
+#   GITHUB_OUTPUT / CR_OUTPUT_FILE: where cr_out writes (stdout when neither is set)
 
 cr_api_base() {
   if [[ -n "${CR_API:-}" ]]; then
@@ -18,17 +23,46 @@ cr_api_base() {
   fi
 }
 
+# cr_resolve_forge: normalises CR_FORGE to github or gitea (exports it). `auto` or unset: Gitea
+# Actions sets GITEA_ACTIONS (and GITHUB_ACTIONS), GitHub Actions only GITHUB_ACTIONS. Outside
+# Actions there is nothing to detect from, so it fails instead of guessing.
+cr_resolve_forge() {
+  local f=${CR_FORGE:-auto}
+  if [[ "$f" == auto ]]; then
+    if [[ "${GITEA_ACTIONS:-}" == true ]]; then f=gitea
+    elif [[ "${GITHUB_ACTIONS:-}" == true ]]; then f=github
+    else
+      echo "::error::CR_FORGE must be github or gitea outside GitHub/Gitea Actions (auto cannot detect it)" >&2
+      return 1
+    fi
+  fi
+  [[ "$f" == github || "$f" == gitea ]] || { echo "::error::forge must be github, gitea or auto" >&2; return 1; }
+  export CR_FORGE=$f
+}
+
+# cr_curl <curl args...>: curl with bounded time and retries. The token goes in through a curl
+# config on stdin (`-K -`), written by a shell builtin, so it is never in any process's argv
+# (/proc/<pid>/cmdline). Callers must not use stdin for anything else.
+cr_curl() {
+  local tok=${CR_TOKEN//\\/\\\\}
+  tok=${tok//\"/\\\"}
+  [[ "${CR_TOKEN:-}" != *$'\n'* ]] || { echo "::error::CR_TOKEN contains a newline" >&2; return 1; }
+  printf 'header = "Authorization: token %s"\n' "$tok" |
+    curl -K - -fsS --connect-timeout "${CR_CURL_CONNECT_TIMEOUT:-10}" --max-time "${CR_CURL_MAX_TIME:-60}" \
+      --retry "${CR_CURL_RETRIES:-3}" --retry-delay 2 "$@"
+}
+
 # cr_get <path> [accept]: GET <api>/<path>; body on stdout, non-2xx fails.
 cr_get() {
   local accept=${2:-application/json}
-  curl -fsS -H "Authorization: token ${CR_TOKEN}" -H "Accept: ${accept}" \
-    "$(cr_api_base)/$1"
+  cr_curl -H "Accept: ${accept}" "$(cr_api_base)/$1"
 }
 
-# cr_post <path> <json-file>: POST the file as the JSON body; response on stdout.
+# cr_post <path> <json-file>: POST the file as the JSON body; response on stdout. One attempt apart
+# from curl's own transient-error retries: callers that retry on top must check for a duplicate.
 cr_post() {
-  curl -fsS -X POST -H "Authorization: token ${CR_TOKEN}" -H 'Accept: application/json' \
-    -H 'Content-Type: application/json' --data-binary "@$2" "$(cr_api_base)/$1"
+  cr_curl -X POST -H 'Accept: application/json' -H 'Content-Type: application/json' \
+    --data-binary "@$2" "$(cr_api_base)/$1"
 }
 
 # The PR's full unified diff.
@@ -52,16 +86,29 @@ cr_commit_diff() {
 # Lower-cases and splits a whitespace/comma separated list into one item per line.
 cr_list() { tr '[:upper:],' '[:lower:] ' <<<"${1:-}" | tr -s ' \t\n' '\n' | sed '/^$/d'; }
 
-cr_out() { echo "$1=$2" >>"${GITHUB_OUTPUT:-/dev/null}"; }
+# cr_out <name> <value>: a step output. Into $GITHUB_OUTPUT when set (Actions, or the daemon's own
+# file); else into $CR_OUTPUT_FILE; else `name=value` on stdout. Newlines are flattened: a value
+# can never smuggle in a second output line.
+cr_out() {
+  local v=${2//$'\n'/ } dest=${GITHUB_OUTPUT:-${CR_OUTPUT_FILE:-}}
+  if [[ -n "$dest" ]]; then echo "$1=$v" >>"$dest"; else echo "$1=$v"; fi
+}
 
-# cr_get_all <path>: every page of a list endpoint (up to 10), concatenated into one JSON array.
-# GitHub reads per_page, Gitea reads limit (its maximum is 50).
+# cr_get_all <path>: every page of a list endpoint (at most 10), concatenated into one JSON array.
+# GitHub reads per_page, Gitea reads limit (its maximum is 50). Fails (non-zero) when a request
+# fails or when there is still data after page 10: a silently truncated list could hide a newer
+# review or PR.
 cr_get_all() {
-  local p sep='?' page
+  local p sep='?' page all='[]'
   [[ "$1" == *\?* ]] && sep='&'
-  for p in 1 2 3 4 5 6 7 8 9 10; do
-    page=$(cr_get "$1${sep}page=${p}&per_page=100&limit=50")
-    [[ "$(jq 'length' <<<"$page")" -gt 0 ]] || break
-    echo "$page"
-  done | jq -s 'add // []'
+  for p in 1 2 3 4 5 6 7 8 9 10 11; do
+    page=$(cr_get "$1${sep}page=${p}&per_page=100&limit=50") || return 1
+    jq -e 'type == "array"' <<<"$page" >/dev/null || { echo "::error::$1: expected a JSON array" >&2; return 1; }
+    [[ "$(jq 'length' <<<"$page")" -gt 0 ]] || { echo "$all"; return 0; }
+    if ((p == 11)); then
+      echo "::error::$1: more than 10 pages of results; refusing to act on a truncated list" >&2
+      return 1
+    fi
+    all=$(jq -c -s 'add' <<<"$all"$'\n'"$page") || return 1
+  done
 }

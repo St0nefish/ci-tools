@@ -9,7 +9,10 @@
 #      MG_REQUIRED (exact names of the checks that must be green), MG_CONTEXT (status name),
 #      MG_DRY_RUN (true: decide, post nothing), MG_SWEEP (true: gate every open PR; auto: only when
 #      CR_EVENT is `schedule`; anything else: one PR), CR_EVENT (the event name).
-# Outputs: state, class, sha, description.
+# Outputs (GITHUB_OUTPUT, else CR_OUTPUT_FILE, else stdout): state, class, sha, description.
+# Runs outside Actions too: set CR_FORGE (github|gitea) explicitly there.
+# Scope: the class comes from the PR author alone. Who pushed the head commit is not looked at (see
+# the README: use it only where nobody else has write access).
 set -euo pipefail
 # shellcheck source=scripts/claude-review-lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/claude-review-lib.sh"
@@ -17,12 +20,8 @@ here=$(dirname "${BASH_SOURCE[0]}")
 
 fail() { echo "::error::merge-gate: $1" >&2; exit 1; }
 
-forge=${CR_FORGE:-auto}
-if [[ "$forge" == auto ]]; then
-  [[ "${GITEA_ACTIONS:-}" == true ]] && forge=gitea || forge=github
-fi
-[[ "$forge" == github || "$forge" == gitea ]] || fail "forge must be github, gitea or auto"
-export CR_FORGE=$forge
+cr_resolve_forge || exit 1
+forge=$CR_FORGE
 
 context=${MG_CONTEXT:-merge-gate}
 [[ -n "${CR_TOKEN:-}" && -n "${CR_REPO:-}" ]] || fail "token and repository are required"
@@ -31,7 +30,12 @@ sweep=${MG_SWEEP:-auto}
 if [[ "$sweep" == true ]]; then
   # Sweep: recompute every open PR on its current head, so approvals, dismissals and stale successes
   # are caught on a timer when no event fires. One PR failing does not stop the others.
-  mapfile -t prs < <(cr_get_all "repos/${CR_REPO}/pulls?state=open" | jq -r '.[].number')
+  # Plain assignments, not mapfile < <(...): a failure inside a process substitution does not trip
+  # set -e, so a failed API call would read as "no open PRs" and the sweep would pass green.
+  list=$(cr_get_all "repos/${CR_REPO}/pulls?state=open") || fail "cannot list the open pull requests"
+  numbers=$(jq -r '.[].number' <<<"$list") || fail "unreadable pull request list"
+  prs=()
+  [[ -z "$numbers" ]] || mapfile -t prs <<<"$numbers"
   echo "merge-gate: sweep over ${#prs[@]} open pull request(s)"
   rc=0
   for n in "${prs[@]}"; do CR_PR=$n MG_SWEEP=false bash "${BASH_SOURCE[0]}" || rc=1; done
@@ -43,7 +47,10 @@ if ! [[ "${CR_PR:-}" =~ ^[0-9]+$ ]]; then
   # of the run that finished: gate every open PR whose head is that SHA. A push to the default
   # branch matches no PR and is not an error.
   [[ "${CR_HEAD_SHA:-}" =~ ^[0-9a-f]{7,64}$ ]] || fail "no pull request number in this event (pr-number)"
-  mapfile -t prs < <(cr_get_all "repos/${CR_REPO}/pulls?state=open" | jq -r --arg s "$CR_HEAD_SHA" '.[] | select(.head.sha == $s) | .number')
+  list=$(cr_get_all "repos/${CR_REPO}/pulls?state=open") || fail "cannot list the open pull requests"
+  numbers=$(jq -r --arg s "$CR_HEAD_SHA" '.[] | select(.head.sha == $s) | .number' <<<"$list") || fail "unreadable pull request list"
+  prs=()
+  [[ -z "$numbers" ]] || mapfile -t prs <<<"$numbers"
   if ((${#prs[@]} == 0)); then
     echo "merge-gate: no open pull request has head ${CR_HEAD_SHA:0:7}: nothing to do"
     cr_out state skipped
@@ -99,7 +106,7 @@ jq -n --slurpfile pr "$tmp/pr.json" --slurpfile rv "$tmp/reviews.json" --slurpfi
 
 state=$(jq -r '.state' "$tmp/decision.json")
 class=$(jq -r '.class' "$tmp/decision.json")
-desc=$(jq -r '.description' "$tmp/decision.json" | cut -c1-140)
+desc=$(jq -r '.description[0:140]' "$tmp/decision.json")
 echo "merge-gate: ${class} PR, head ${sha:0:7}: ${state}: ${desc}"
 cr_out state "$state"
 cr_out class "$class"

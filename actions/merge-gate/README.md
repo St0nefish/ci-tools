@@ -5,6 +5,18 @@ status `merge-gate`. Make that status a required check next to your CI checks an
 native auto-merge freely: arming is not a trust signal, the gate decides. Works on GitHub Actions
 and Gitea Actions.
 
+> **Only safe where nobody else can push.** The class comes from the **PR author** alone. The gate
+> never looks at who pushed the head commit. On a repository where anyone besides the owner (a
+> friend, a friend's agent, another bot) has write access, that person can push a commit onto the
+> owner's open PR branch: the PR is still "authored by the owner", CI goes green, and the forge merges
+> code nobody approved. So use `merge-gate` only on repositories where **the owner, and credentials the
+> owner controls, are the only writers**; for a repository with other writers it gives no protection
+> against them. The same holds for automation PRs. `ci-tools` does not try to detect the pusher (the
+> git author is spoofable, and commit signing and branch-protection push restrictions are forge
+> configuration): to share a repository, restrict who can push to PR branches in branch protection,
+> or run the gate off-forge where it can see more. A test in `tests/merge-gate/run.sh` pins this
+> behaviour so a change to it is deliberate.
+
 ## The policy
 
 | PR author class | `merge-gate` is `success` when |
@@ -39,16 +51,17 @@ None of these has a default; leave none out.
 | `pr-number` | Only when the event has none. `workflow_run` is resolved by the run's head SHA on Gitea (the payload names no PR) and by the event on GitHub. |
 | `sweep` | `auto` (default): on a `schedule` event gate **every open PR**; `true` always, `false` never. See [the sweep](#the-sweep). |
 | `dry-run` | `true` decides and reports, posts nothing. |
-| `forge` | `github`, `gitea` or `auto` (default; Gitea Actions sets `GITEA_ACTIONS`). |
+| `forge` | `github`, `gitea` or `auto` (default; Actions sets `GITEA_ACTIONS` / `GITHUB_ACTIONS`). |
 
 Logins are lists separated by spaces or commas and compare case-insensitively. An **empty** value is
 an error. A class you do not use is written `none`. A login may appear in only one of the four
 lists. Outputs: `state` (`swept` after a sweep), `class`, `sha`. A verdict the status already carries is not
 posted again, so a sweep adds no status noise.
 
-The action **fails closed**: bad input, an unreadable API response or more checks than one page makes
-it exit non-zero without posting, so the required `merge-gate` status stays missing and the merge
-stays blocked. A login in no list is class `other`, the strictest.
+The action **fails closed**: bad input, an unreadable API response (including the open-PR list that a
+sweep or a `workflow_run` lookup reads), more checks or statuses than one page, or more than 10 pages
+of PRs or reviews makes it exit non-zero without posting, so the required `merge-gate` status stays
+missing and the merge stays blocked. A sweep gates every PR it can and fails the job if any PR failed. A login in no list is class `other`, the strictest.
 
 ## Use
 
@@ -201,13 +214,19 @@ next tick.
   `.gitea/workflows` is absent; protect both patterns anyway. On GitHub, `pull_request_review` runs
   the PR's copy for same-repo PRs; protect `/.github/` with CODEOWNERS and never give the gate job a
   checkout of the PR. The gate reads only the forge API, never PR content.
-- **Who may post a status named `merge-gate`: anyone with code-write**, on both forges, because the
-  forge cannot pin a required status to its creator. **Residual risk, accepted:** a write token (a bot
-  such as `hermes-bot`) can forge the status with one API call and the armed merge fires within
-  seconds. The sweep corrects it only after the merge may have happened. Mitigation is confinement,
-  not the gate: no bot token reaches the forge API raw or may post statuses, no bot can push
-  `.github/` or `.gitea/` changes, and the gate PAT is the only status-posting token, held as a repo
-  secret and given only to the gate step.
+- **Who may post a status named `merge-gate`: anyone with code-write** on Gitea, and on GitHub
+  anyone with a token that can write statuses: a required status is matched by name, not by who
+  created it. **Residual risk, accepted:** a write token (a bot such as `hermes-bot`) can forge the
+  status with one API call and the armed merge fires within seconds. The sweep corrects it only after
+  the merge may have happened. Mitigation is confinement, not the gate: no bot token reaches the forge
+  API raw or may post statuses, no bot can push `.github/` or `.gitea/` changes, and the gate PAT is the
+  only status-posting token, held as a repo secret and given only to the gate step.
+  **Unverified (from memory, not tested here):** GitHub can pin a required check to one GitHub App
+  (branch protection "expected source", rulesets `integration_id`). If so, posting `merge-gate` with
+  an installation token of a dedicated App and pinning the required check to that App closes this on
+  GitHub; `token` takes any token, so an App installation token works as is. It gains nothing with
+  `github.token`, whose statuses all come from the shared `github-actions` app. Gitea has no
+  equivalent that was found, so the Gitea answer stays the confinement above.
 - The same holds for any workflow a same-repo PR adds: it runs with the repository secrets, so the
   gate PAT is as exposed as the write access of whoever can open a PR from a branch of the repo.
 - A dismissal is not an event on Gitea; between a dismissal and the next sweep the old `success`
@@ -220,4 +239,13 @@ next tick.
   workflow completing and on the sweep; "merge when checks succeed" waits for a `pending` required
   status.
 
-Tests: `bash tests/merge-gate/run.sh` (both forges' payload shapes, no network).
+## Outside Actions
+
+`scripts/merge-gate.sh` also runs outside Actions (for example from an off-forge daemon): set
+`CR_FORGE` to `github` or `gitea` (`auto` needs an Actions environment and fails otherwise), pass the
+inputs as `CR_*` / `MG_*` environment variables (see the header of the script), and read the outputs
+from `$GITHUB_OUTPUT`, else `$CR_OUTPUT_FILE`, else stdout as `name=value` lines. The token is sent to
+curl through a config on stdin, never in its argument list, and every request has a connect timeout,
+a total timeout and bounded retries (`CR_CURL_CONNECT_TIMEOUT`, `CR_CURL_MAX_TIME`, `CR_CURL_RETRIES`).
+
+Tests: `bash tests/merge-gate/run.sh` (both forges' payload shapes, API failures, pagination, no network).

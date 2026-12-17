@@ -1,18 +1,31 @@
 #!/usr/bin/env bash
 # Test double for curl: serves canned files from $STUB_DIR and logs what was sent to $STUB_LOG.
 # URL <api>/<path>?q -> file <METHOD>-<path with / as _>; for a diff Accept header the name gets
-# ".diff" unless the path already ends in it. POST bodies (--data-binary @file) are kept as
-# post-<n>.json, and each request as req-<n> ("METHOD path Authorization-header").
+# ".diff" unless the path already ends in it.
+#   Pages: page 1 is that file. Page N >= 2 is "<file>.pageN" when it exists, else `[]`.
+#   Sequences: "<file>.callK" answers the K-th time (from 0) the same method+path is requested.
+#   Failures: a missing GET file is an HTTP error (exit 22, like curl -f). A POST succeeds with `{}`
+#   (or the POST-<name> file) unless "POST-<name>.failn" holds a number: that many POSTs fail first.
+#   "GET-<name>.failn" works the same for GETs of that file.
+# POST bodies (--data-binary @file) are kept as post-<n>.json, each request as req-<n> ("METHOD path
+# Authorization-header", the header read from the `-K -` config on stdin like the real scripts send
+# it, or from -H), and each full argument list as argv-<n> (tests assert no token is in it).
 method=GET
 body=""
 url=""
 accept=""
 auth=""
+argv=("$@")
 while (($#)); do
   case "$1" in
     -X) method=$2; shift ;;
     --data-binary) body=${2#@}; shift ;;
     -H) case "$2" in Accept:*) accept=$2 ;; Authorization:*) auth=$2 ;; esac; shift ;;
+    -K)
+      cfg=$(cat)
+      auth=$(sed -n 's/^header = "\(Authorization:[^"]*\)"$/\1/p' <<<"$cfg")
+      shift
+      ;;
     http*) url=$1 ;;
   esac
   shift
@@ -20,17 +33,31 @@ done
 path=${url#*://stub/api/}
 query=${path#*\?}
 path=${path%%\?*}
-if [[ "$query" =~ (^|&)page=([2-9]|10)(&|$) ]]; then
-  echo "[]"
-  exit 0
-fi
+page=1
+[[ "$query" =~ (^|&)page=([0-9]+)(&|$) ]] && page=${BASH_REMATCH[2]}
 name=${path//\//_}
 if [[ "$accept" == *diff* && "$name" != *.diff ]]; then name+=".diff"; fi
+file=$STUB_DIR/$method-$name
+((page >= 2)) && file+=".page$page"
+# "<file>.callK" answers the K-th (from 0) earlier-requested time this method+path was asked.
+k=$(grep -lE "^$method $path( |\$)" "$STUB_LOG"/req-* 2>/dev/null | wc -l)
+[[ -f "$file.call$k" ]] && file+=".call$k"
 n=$(find "$STUB_LOG" -name 'req-*' | wc -l)
 echo "$method $path ${auth}" >"$STUB_LOG/req-$n"
+printf '%s\n' "${argv[*]}" >"$STUB_LOG/argv-$n"
 [[ -n "$body" ]] && cp "$body" "$STUB_LOG/post-$n.json"
-if [[ -f "$STUB_DIR/$method-$name" ]]; then
-  cat "$STUB_DIR/$method-$name"
+failn=$STUB_DIR/$method-$name.failn
+if [[ -f "$failn" ]] && (($(<"$failn") > 0)); then
+  echo $(($(<"$failn") - 1)) >"$failn"
+  echo "stub: injected failure for $method-$name" >&2
+  exit 22
+fi
+if [[ -f "$file" ]]; then
+  cat "$file"
+  exit 0
+fi
+if ((page >= 2)); then
+  echo "[]"
   exit 0
 fi
 if [[ "$method" == POST ]]; then

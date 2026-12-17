@@ -1,28 +1,46 @@
 #!/usr/bin/env bash
 # Validates the model's review JSON and turns it into what the poster sends.
-#   usage: claude-review-validate.sh <review.json> <diffmap.json>   (normalized JSON on stdout)
+#   usage: claude-review-validate.sh <review.json> <diffmap.json> [<protected.txt>]
+#   (normalized JSON on stdout; protected.txt lists the protected paths the PR touches, see
+#   claude-review-protected.sh, and is empty or absent when it touches none)
 # The model's output is untrusted: this accepts only
 #   {"verdict": approve|request_changes|comment, "summary": str (1..6000),
 #    "findings": [{"path": str, "line": int>=1, "severity": blocking|suggestion|nit,
 #                  "body": str (1..2000)}]}   (at most 30 findings, no other fields)
 # Exits 1 with the reason on stderr for anything else. Then:
 #   - the verdict is derived, not trusted: any `blocking` finding forces request_changes, and
-#     request_changes without one is downgraded to comment;
+#     request_changes without one is downgraded to comment; an approve is also downgraded to comment
+#     (with a note in the summary) when protected.txt is not empty, so a PR that touches CI or other
+#     protected paths is never approved by the model;
 #   - a finding whose path:line is not on the new side of the diff cannot be an inline comment,
 #     so it is folded into the summary instead of dropped;
-#   - @mentions are defused (zero-width space) so the review cannot ping people.
+#   - the text is defused: @mentions (so the review cannot ping people), raw HTML and HTML comments
+#     (`<` before a tag, `/`, `!` or `?`, which also stops a forged re-review marker), Markdown
+#     images (`![`), inline links and images (`](`) and reference definitions (`[x]: url`). Nothing
+#     the model writes can make a reader's browser fetch a URL; bare URLs stay as plain text (a
+#     forge may turn one into a clickable link, which is never fetched on its own).
 # Output: {"verdict", "summary", "comments": [{"path","line","position","body"}]}
 set -euo pipefail
 
 review=${1:?review.json}
 map=${2:?diffmap.json}
+protected=${3:-}
+touched='[]'
+if [[ -n "$protected" && -s "$protected" ]]; then
+  touched=$(jq -R . "$protected" | jq -sc .)
+fi
 
 jq -e . "$review" >/dev/null 2>&1 || { echo "::error::claude-review: model output is not JSON" >&2; exit 1; }
 
-jq -c --slurpfile map "$map" '
+jq -c --slurpfile map "$map" --argjson touched "$touched" '
   def fail($m): error("invalid review: " + $m);
   def isint: type == "number" and . == floor;
-  def defuse: gsub("@(?=[A-Za-z0-9_])"; "@\u200b") | gsub("<!--"; "<!\u200b--");
+  def defuse:
+      gsub("@(?=[A-Za-z0-9_])"; "@\u200b")
+    | gsub("<(?=[A-Za-z/!?])"; "<\u200b")
+    | gsub("!\\["; "!\u200b[")
+    | gsub("\\]\\s*\\("; "]\u200b(")
+    | gsub("(?m)(?<s>^[ \t]*\\[[^\\]\n]*\\]):"; "\(.s)\u200b:");
   def leak: (.. | strings | select(test("sk-ant-[A-Za-z0-9_-]{10,}"))) | fail("output contains a token-like string");
 
   (if type == "object" then . else fail("not an object") end)
@@ -49,11 +67,15 @@ jq -c --slurpfile map "$map" '
     | ($all | map(select(.position == null))) as $folded
     | (if any($f[]; .severity == "blocking") then "request_changes"
        elif .verdict == "request_changes" then "comment"
-       else .verdict end) as $verdict
+       else .verdict end) as $v0
+    | (if $v0 == "approve" and ($touched | length) > 0 then "comment" else $v0 end) as $verdict
+    | (if $v0 == "approve" and $verdict == "comment"
+       then "**Not approving:** this PR changes protected paths (" + ($touched | map("`\(.)`") | join(", ")) + "), which need a human review.\n\n"
+       else "" end) as $note
     | {
         verdict: $verdict,
         summary: (
-          (.summary
+          ($note + .summary
            + (if ($folded | length) > 0
               then "\n\n**Findings outside the changed lines**\n"
                    + ($folded | map("- `\(.path):\(.line)` [\(.severity)] \(.body)") | join("\n"))
