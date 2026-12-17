@@ -45,14 +45,23 @@ inputs:
   max-turns:
     description: "Turn limit for the model run"
     default: "12"
+  max-budget-usd:
+    description: "Optional spend cap for one model run, passed as --max-budget-usd (the CLI can pass it slightly). Empty means no cap"
+    default: ""
+  model-timeout-seconds:
+    description: "Wall-clock limit for the model run; claude is killed past it and the run counts as failed"
+    default: "900"
+  protected-paths:
+    description: "Path prefixes (whitespace or comma separated) a PR may not touch and still be APPROVED by the model: such a PR gets a COMMENT. Empty disables the check"
+    default: ".github/ .gitea/"
   forge:
     description: "github, gitea, or auto (Gitea Actions sets GITEA_ACTIONS)"
     default: auto
 
 outputs:
   reviewed:
-    description: "true when a review was posted"
-    value: ${{ steps.post.outcome == 'success' }}
+    description: "true when a review was posted (false when the head moved during the review, or the run failed)"
+    value: ${{ steps.post.outputs.posted == 'true' }}
   round:
     description: "The review round (1 for the first review of a PR)"
     value: ${{ steps.fetch.outputs.round }}
@@ -104,6 +113,7 @@ runs:
       run: '"${ACTION_PATH}/../../scripts/claude-review-fetch.sh"'
 
     - name: Review with claude -p
+      id: model
       if: steps.gate.outputs.run == 'true' && steps.fetch.outputs.proceed == 'true'
       shell: bash
       env:
@@ -112,6 +122,8 @@ runs:
         CLAUDE_CODE_OAUTH_TOKEN: ${{ inputs.claude-oauth-token }}
         CR_MODEL: ${{ inputs.model }}
         CR_MAX_TURNS: ${{ inputs.max-turns }}
+        CR_MAX_BUDGET_USD: ${{ inputs.max-budget-usd }}
+        CR_TIMEOUT: ${{ inputs.model-timeout-seconds }}
       run: '"${ACTION_PATH}/../../scripts/claude-review-model.sh"'
 
     - name: Validate and post the review
@@ -129,7 +141,29 @@ runs:
         CR_DIR: ${{ steps.fetch.outputs.dir }}
         CR_HEAD_SHA: ${{ steps.fetch.outputs.head-sha }}
         CR_ROUND: ${{ steps.fetch.outputs.round }}
+        CR_REVIEWER: ${{ inputs.reviewer }}
+        CR_PROTECTED_PATHS: ${{ inputs.protected-paths }}
       run: '"${ACTION_PATH}/../../scripts/claude-review-post.sh"'
+
+    # A run that failed after the fetch says so on the PR. When it spent (the model or the post
+    # step failed) the notice carries a marker that counts toward max-rounds.
+    - name: Post a failure notice
+      if: failure() && steps.gate.outputs.run == 'true' && steps.fetch.outputs.round != ''
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        CR_FORGE: ${{ steps.gate.outputs.forge }}
+        CR_API: ${{ github.api_url }}
+        CR_SERVER: ${{ github.server_url }}
+        CR_REPO: ${{ github.repository }}
+        CR_PR: ${{ github.event.pull_request.number }}
+        CR_TOKEN: ${{ inputs.reviewer-token }}
+        CR_HEAD_SHA: ${{ steps.fetch.outputs.head-sha }}
+        CR_ROUND: ${{ steps.fetch.outputs.round }}
+        CR_COUNTED: ${{ steps.model.outcome == 'failure' || steps.post.outcome == 'failure' }}
+        CR_REASON: ${{ (steps.model.outcome == 'failure' && 'the model run failed or timed out') || (steps.post.outcome == 'failure' && 'the review could not be validated or posted') || 'the pull request could not be fetched (for example the diff is too large)' }}
+        CR_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: '"${ACTION_PATH}/../../scripts/claude-review-fail.sh"'
 
     - name: Remove the scratch directory
       if: always() && steps.fetch.outputs.dir != ''

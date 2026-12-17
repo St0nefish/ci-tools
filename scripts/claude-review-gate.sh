@@ -12,18 +12,14 @@
 # Logins compare case-insensitively. A non-match exits 0 with run=false so the caller's later
 # steps are skipped; no token is read here.
 #
-# Env: CR_FORGE (github|gitea|auto: auto reads GITEA_ACTIONS), CR_SENDER, CR_AUTHOR, CR_HEAD_REF, CR_ALLOWED_LABELERS, CR_ALLOWED_AUTHORS,
+# Env: CR_FORGE (github|gitea|auto: auto reads GITEA_ACTIONS / GITHUB_ACTIONS and fails outside Actions), CR_SENDER, CR_AUTHOR, CR_HEAD_REF, CR_ALLOWED_LABELERS, CR_ALLOWED_AUTHORS,
 #      CR_ANY_AUTHOR_LABELERS, CR_ALLOWED_HEAD_PREFIX, CR_LABEL, CR_EVENT_LABEL, CR_EVENT_ACTION (labeled, or Gitea's label_updated), CR_EVENT_ADDED_LABELS (comma separated; Gitea). Outputs: run, forge.
 set -euo pipefail
 # shellcheck source=scripts/claude-review-lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/claude-review-lib.sh"
 
-forge=${CR_FORGE:-auto}
-if [[ "$forge" == auto ]]; then
-  [[ "${GITEA_ACTIONS:-}" == true ]] && forge=gitea || forge=github
-fi
-[[ "$forge" == github || "$forge" == gitea ]] || { echo "::error::claude-review: forge must be github, gitea or auto" >&2; exit 1; }
-cr_out forge "$forge"
+cr_resolve_forge || exit 1
+cr_out forge "$CR_FORGE"
 
 mapfile -t labelers < <(cr_list "${CR_ALLOWED_LABELERS:-}")
 mapfile -t authors < <(cr_list "${CR_ALLOWED_AUTHORS:-}")

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # bash -c scripts are single-quoted on purpose: $1.. expand inside them
 # Unit tests for scripts/merge-gate.sh (and merge-gate-decide.jq): the class decision for all four
 # author classes, stale / dismissed / wrong-reviewer approvals, missing or failing checks, and
 # missing inputs, against GitHub-shaped and Gitea-shaped payloads served by a curl stub.
@@ -277,6 +278,117 @@ for forge in github gitea; do
   ok "$forge post: the latest status decides, so a newer pending is overwritten" state_is success
   ok "$forge post: and the new verdict is sent" posted success
 done
+
+echo "== fail closed on API failures"
+nposts() { find "$d/log" -name 'post-*.json' | wc -l; }
+for forge in github gitea; do
+  # the sweep: the PR list is unreadable
+  setup $forge stonefish '[]' build=success test=success
+  no "$forge sweep: an unreadable PR list fails (not 'sweep over 0 pull requests')" gate CR_PR="" MG_SWEEP=true
+  ok "$forge sweep: and never reports swept" bash -c '! grep -qx "state=swept" "$1"' _ "$out"
+  ok "$forge sweep: and posts nothing" test "$(nposts)" -eq 0
+  setup $forge stonefish '[]' build=success test=success
+  echo '{"message":"rate limited"}' >"$d/GET-repos_o_r_pulls"
+  no "$forge sweep: a non-array PR list fails" gate CR_PR="" MG_SWEEP=true
+  # the workflow_run lookup by head SHA
+  setup $forge stonefish '[]' build=success test=success
+  no "$forge workflow_run: an unreadable PR list fails (not 'nothing to do')" gate CR_PR="" CR_HEAD_SHA="$SHA"
+  ok "$forge workflow_run: and never reports skipped" bash -c '! grep -qx "state=skipped" "$1"' _ "$out"
+  ok "$forge workflow_run: and posts nothing" test "$(nposts)" -eq 0
+  # one failing PR in a sweep fails the job but the others are still gated
+  setup $forge stonefish '[]' build=success test=success
+  jq -nc --arg s "$SHA" '[{number: 3, head: {sha: "ffffffffffffffffffffffffffffffffffffffff"}}, {number: 7, head: {sha: $s}}]' >"$d/GET-repos_o_r_pulls"
+  no "$forge sweep: one unreadable PR fails the sweep" gate CR_PR="" MG_SWEEP=true
+  ok "$forge sweep: but the readable PR was still gated and posted" posted success
+
+  # pagination: PRs on page 2 are read
+  setup $forge stonefish '[]' build=success test=success
+  cp "$d/${P}_pulls_7" "$d/${P}_pulls_8"
+  cp "$d/${P}_pulls_7_reviews" "$d/${P}_pulls_8_reviews"
+  jq -nc --arg s "$SHA" '[{number: 7, head: {sha: $s}}]' >"$d/GET-repos_o_r_pulls"
+  jq -nc --arg s "$SHA" '[{number: 8, head: {sha: $s}}]' >"$d/GET-repos_o_r_pulls.page2"
+  ok "$forge sweep: gates a PR that is only on page 2 of the list" state_is swept CR_PR="" MG_SWEEP=true
+  ok "$forge sweep: both pages' PRs get their status" test "$(nposts)" -eq 2
+  setup $forge stonefish '[]' build=success test=success
+  cp "$d/${P}_pulls_7" "$d/${P}_pulls_8"
+  cp "$d/${P}_pulls_7_reviews" "$d/${P}_pulls_8_reviews"
+  jq -nc --arg s "$SHA" '[{number: 3, head: {sha: "ffffffffffffffffffffffffffffffffffffffff"}}]' >"$d/GET-repos_o_r_pulls"
+  jq -nc --arg s "$SHA" '[{number: 8, head: {sha: $s}}]' >"$d/GET-repos_o_r_pulls.page2"
+  ok "$forge workflow_run: finds the PR with that head on page 2" state_is success CR_PR="" CR_HEAD_SHA="$SHA"
+  # more than 10 pages is an error, not a silent truncation
+  setup $forge stonefish '[]' build=success test=success
+  for pg in 2 3 4 5 6 7 8 9 10 11; do jq -nc '[{number: 3, head: {sha: "ffffffffffffffffffffffffffffffffffffffff"}}]' >"$d/GET-repos_o_r_pulls.page$pg"; done
+  jq -nc '[{number: 3, head: {sha: "ffffffffffffffffffffffffffffffffffffffff"}}]' >"$d/GET-repos_o_r_pulls"
+  no "$forge sweep: more than 10 pages of PRs fails loudly" gate CR_PR="" MG_SWEEP=true
+  no "$forge workflow_run: more than 10 pages of PRs fails loudly" gate CR_PR="" CR_HEAD_SHA="$SHA"
+  # reviews past page 1 are read: an approval on page 2 counts, one dismissed there too
+  setup $forge hermes-bot "[$(ap 1 mallory)]" "${green[@]}"
+  echo "[$(ap 2 claude-reviewer)]" >"$d/${P}_pulls_7_reviews.page2"
+  ok "$forge reviews: an approval on page 2 counts" state_is success
+  setup $forge hermes-bot "[$(ap 1 claude-reviewer)]" "${green[@]}"
+  echo "[$(chg 2 claude-reviewer)]" >"$d/${P}_pulls_7_reviews.page2"
+  ok "$forge reviews: a later request-changes on page 2 withdraws the approval" state_is pending
+  setup $forge hermes-bot "[$(ap 1 mallory)]" "${green[@]}"
+  for pg in 2 3 4 5 6 7 8 9 10 11; do echo "[$(ap 2 mallory)]" >"$d/${P}_pulls_7_reviews.page$pg"; done
+  no "$forge reviews: more than 10 pages of reviews fails (an old approval could resurface)" gate
+
+  # a second bot does not approve for a bot PR; neither does a bot reviewing another bot's PR
+  setup $forge hermes-bot "[$(ap 1 other-bot)]" "${green[@]}"
+  ok "$forge bot: another bot's approval does not count for a bot PR" state_is pending MG_BOTS="hermes-bot other-bot"
+  setup $forge other-bot "[$(ap 1 hermes-bot)]" "${green[@]}"
+  ok "$forge bot: nor the first bot's for the second bot's PR" state_is pending MG_BOTS="hermes-bot other-bot"
+  setup $forge other-bot "[$(ap 1 claude-reviewer)]" "${green[@]}"
+  ok "$forge bot: the reviewer's approval counts for the second bot" state_is success MG_BOTS="hermes-bot other-bot"
+
+  # the "more than one page" guards
+  setup $forge stonefish '[]' "${green[@]}"
+  jq -nc --arg f "$forge" '{total_count: 3, statuses: [{id: 1, context: "build", state: "success", status: "success"}]}' >"$d/${P}_commits_${SHA}_status"
+  no "$forge guard: more statuses than one page fails" gate
+  ok "$forge guard: and posts nothing" nopost
+  if [[ $forge == github ]]; then
+    setup $forge stonefish '[]' "${green[@]}"
+    jq -nc '{total_count: 150, check_runs: [{id: 1, name: "build", status: "completed", conclusion: "success"}, {id: 2, name: "test", status: "completed", conclusion: "success"}]}' >"$d/${P}_commits_${SHA}_check-runs"
+    no "github guard: more check runs than one page fails" gate
+    ok "github guard: and posts nothing" nopost
+  fi
+
+  # a failed status POST fails the run (the required status stays missing)
+  setup $forge stonefish '[]' "${green[@]}"
+  echo 9 >"$d/POST-repos_o_r_statuses_${SHA}.failn"
+  no "$forge post: a failed status POST fails the job" gate
+  ok "$forge post: the decision was still logged" bash -c 'grep -qx "state=success" "$1"' _ "$out"
+
+  # the gate does not look at who pushed the head commit. Pinned on purpose: this is the documented
+  # limit of merge-gate (README "Who can push"), not something ci-tools tries to solve.
+  setup $forge stonefish '[]' "${green[@]}"
+  echo '[{"sha":"1111111111111111111111111111111111111111","author":{"login":"mallory"},"committer":{"login":"mallory"},"commit":{"author":{"name":"mallory"}}}]' >"$d/${P}_pulls_7_commits"
+  ok "$forge pusher: an owner PR whose head commit is by someone else still succeeds" state_is success
+  ok "$forge pusher: because the gate never reads the PR's commits" bash -c '! grep -q "pulls/7/commits" "$1"/req-*' _ "$d/log"
+  setup $forge hermes-bot "[$(ap 1 claude-reviewer)]" "${green[@]}"
+  ok "$forge pusher: nor does it for a bot PR with an approval" state_is success
+
+  # the token stays out of curl's argv
+  setup $forge stonefish '[]' "${green[@]}"
+  ok "$forge token: the gate runs with a distinctive token" state_is success CR_TOKEN=gate-secret-123
+  ok "$forge token: sent as the Authorization header" bash -c 'grep -q "Authorization: token gate-secret-123" "$1"/req-0' _ "$d/log"
+  ok "$forge token: and in no curl argument list" bash -c '! grep -rq gate-secret-123 "$1"/argv-*' _ "$d/log"
+  ok "$forge curl: bounded by connect timeout, max time and retries" bash -c 'grep -q -- "--connect-timeout" "$1/argv-0" && grep -q -- "--max-time" "$1/argv-0" && grep -q -- "--retry" "$1/argv-0"' _ "$d/log"
+done
+
+echo "== running outside Actions"
+setup github stonefish '[]' "${green[@]}"
+out_nogh=$(env -i PATH="$stub:$PATH" STUB_DIR="$d" STUB_LOG="$d/log" CR_FORGE=github CR_API=http://stub/api CR_REPO=o/r CR_TOKEN=tok CR_PR=7 \
+  MG_OWNERS=stonefish MG_REVIEWERS=claude-reviewer MG_BOTS=hermes-bot MG_AUTOMATION=homelab-ci MG_REQUIRED="build,test" bash "$G" 2>&1)
+ok "outside: with no GITHUB_OUTPUT the outputs are printed as name=value" bash -c 'grep -qx "state=success" <<<"$1" && grep -qx "class=owner" <<<"$1"' _ "$out_nogh"
+setup github stonefish '[]' "${green[@]}"
+of=$(mktemp -p "$tmp")
+env -i PATH="$stub:$PATH" STUB_DIR="$d" STUB_LOG="$d/log" CR_OUTPUT_FILE="$of" CR_FORGE=github CR_API=http://stub/api CR_REPO=o/r CR_TOKEN=tok CR_PR=7 \
+  MG_OWNERS=stonefish MG_REVIEWERS=claude-reviewer MG_BOTS=hermes-bot MG_AUTOMATION=homelab-ci MG_REQUIRED="build,test" bash "$G" >/dev/null 2>&1
+ok "outside: CR_OUTPUT_FILE receives the outputs" grep -qx "state=success" "$of"
+no "outside: forge auto with no Actions variables fails instead of guessing" gate CR_FORGE=auto
+ok "outside: forge auto inside GitHub Actions works" state_is success CR_FORGE=auto GITHUB_ACTIONS=true
+ok "outside: an output value cannot smuggle in a second line" bash -c '
+  source "$1/scripts/claude-review-lib.sh"; GITHUB_OUTPUT=$2 cr_out description $"a\nstate=success"; [[ "$(wc -l <"$2")" -eq 1 ]]' _ "$root" "$(mktemp -p "$tmp")"
 
 echo "${count} checks, ${fails} failed"
 ((fails == 0))
