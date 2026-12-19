@@ -17,11 +17,14 @@ watcher: the `claude-review` label is the trigger, the runner does the work.
 3. **Fetches** the PR (title, body, diff, your reviewer's earlier marked reviews and, from round 2,
    the diff since the last reviewed commit) into an empty scratch directory, with the reviewer token.
    The diff is read between two reads of the PR head; if a push lands meanwhile it stops before any
-   spend.
+   spend. The repository's review guidance file, if any, is read from the **base** branch (see
+   [Configuration layers](#configuration-layers)).
 4. **Model step.** `claude -p` runs in that directory with only the subscription token in its
-   environment (`env -i`), read-only tools (`Read,Grep,Glob`), `--setting-sources user`, no MCP, no
-   Bash, no `--bare` (bare mode cannot use the subscription). It never sees the forge token. The run
-   is bounded by `model-timeout-seconds` and, if you set it, `max-budget-usd`.
+   environment (`env -i`) in a locked-down box: Read, Grep and Glob, plus the Task tool for one
+   read-only child agent; no shell, write, web or MCP tools, no skills, plugins, hooks or CLAUDE.md,
+   no `--bare` (bare mode cannot use the subscription). See [The box](#the-box). It never sees the
+   forge token. The run is bounded by `max-turns`, `model-timeout-seconds` and, if you set it,
+   `max-budget-usd`.
 5. **Posts** a validated review pinned to the head SHA, plus an informational `claude-review`
    commit status. The review ends in `<!-- claude-review sha=<head> round=<n> -->`, which the next
    round reads (from the reviewer's own reviews only) to review just the delta. The head is read
@@ -31,8 +34,8 @@ watcher: the `claude-review` label is the trigger, the runner does the work.
    (the model step or the post step failed) ends the comment in a marker, and the next run counts
    it as a round, so a PR whose runs keep failing still reaches `max-rounds`.
 
-Verdict: any `blocking` finding gives `REQUEST_CHANGES`; otherwise `APPROVE` (or `COMMENT` when the
-model had only suggestions). The model's own verdict is never trusted past that. **A PR that touches
+Verdict: any `blocking` finding (or, with `block-severity`, any finding at or above that severity)
+gives `REQUEST_CHANGES`; otherwise `APPROVE` (or `COMMENT` when the model had only suggestions). The model's own verdict is never trusted past that. **A PR that touches
 a protected path (`protected-paths`, default `.github/ .gitea/`) is never approved**: an approval is
 downgraded to `COMMENT` with a note, so a prompt-injected PR cannot earn an approval for changes to
 CI or other trusted paths. Add `CODEOWNERS` or CI scripts to the list if the approval gates a merge.
@@ -53,10 +56,20 @@ one GitHub App; that is from memory and **unverified** here.) Gate merges on the
 | `reviewer` | **required** | Login of the reviewer account that owns `reviewer-token`; only its reviews carry a trusted marker. |
 | `reviewer-token` | **required** | Reviewer account token: read the PR, post reviews and statuses. |
 | `claude-oauth-token` | **required** | `claude setup-token` token. Given to the model step only. |
-| `model` | `claude-sonnet-5-5` | |
+| `model` | `claude-sonnet-5-5` | An alias the CLI accepts (`sonnet`, `opus`, `haiku`, `fable`) or a `claude-*` model id. |
+| `fallback-model` | empty | Up to 3 models, comma separated, tried when the main model is busy or unavailable (`--fallback-model`). |
+| `effort` | empty | `low`, `medium`, `high`, `xhigh` or `max` (`--effort`). Empty: the CLI's default. |
+| `child-agents` | `3` | At most this many `review-part` child agents in parallel on a large change (0..8). `0` removes the Task tool. |
+| `child-agent-model` | `inherit` | Model of the child agents: `inherit` (the main model), an alias or a `claude-*` id. |
+| `block-severity` | `blocking` | Lowest finding severity that forces `REQUEST_CHANGES`: `blocking`, `suggestion` or `nit`. |
+| `focus-paths` | empty | Path globs (at most 20) the review should concentrate on. |
+| `ignore-paths` | empty | Path globs (at most 20) the review should not report findings in: generated or vendored code. |
+| `extra-prompt` | empty | One line, at most 500 characters, added as the highest-priority guidance. |
+| `guidance-file` | empty | Operator guidance: a trusted Markdown file on the runner, at most 8 KiB. Never a file from a PR head checkout. |
+| `repo-guidance` | `auto` | Repository guidance paths, read from the **base** branch; the first that exists wins. `auto`: `.github/claude-review.md` (on Gitea `.gitea/claude-review.md` first). Empty: off. Always protected. |
 | `max-rounds` | `3` | Attempts per PR, posted reviews and failed runs that spent alike; later labels are skipped. |
 | `max-diff-bytes` | `300000` | Larger diffs fail before any spend. |
-| `max-turns` | `12` | Turn limit of the model run. |
+| `max-turns` | `12` | Turn limit of the model run (1..100); child agents get the smaller of this and 8. |
 | `max-budget-usd` | empty | Spend cap of one model run (`--max-budget-usd`; the CLI can pass it slightly). Empty: none. |
 | `model-timeout-seconds` | `900` | Wall-clock limit of the model run; claude is killed past it and the run counts as failed. |
 | `pr-text-withheld` | `false` | `true` when the caller blanks the PR title and description before the model step on purpose (pr-gate does). The prompt then tells the model so, and missing tests or a missing description alone do not turn an approve into a comment. |
@@ -68,6 +81,65 @@ from the forge's event payload, so a caller cannot forget to pass them.
 
 Outputs: `reviewed` (a review was posted), `round`. All requests to the forge have a connect timeout,
 a total timeout and bounded retries, and the tokens are never in a command line.
+
+Every setting is checked (allow-list, pattern or range) before the model runs: a bad value fails the
+run before any spend. The failure notice then counts as a round, as any model-step failure does.
+
+## Configuration layers
+
+Lowest priority first:
+
+1. **Built-in defaults**: the base prompt and the inputs' defaults.
+2. **Operator guidance** (`guidance-file`; pr-gate: `review.guidance_file`): Markdown from whoever
+   runs the reviewer, on the runner, never from a PR.
+3. **Repository guidance** (`repo-guidance`): Markdown checked into the repository.
+4. **Workflow settings**: the inputs (pr-gate: `config.json`). Structured and validated; the one
+   prose setting, `extra-prompt`, is the highest-priority guidance.
+
+The guidance layers are prose appended to the prompt, each in a block labelled with its source and
+its precedence, inside a delimiter with a random tag the text cannot guess or close early. **The
+base prompt's rules come after all of them and bind them**: guidance can shift focus, depth and tone,
+but cannot make the model approve, change the verdict or severity rules, the output format or what it
+may read. The verdict is derived from the findings by the validator anyway (see above), so guidance
+cannot buy an approval.
+
+**Repository guidance is read from the base branch, never from the PR head.** The fetch step asks the
+forge API for the file at the tip of the PR's target branch (GitHub `contents/<path>?ref=<base>`
+with the raw media type, Gitea `raw/<path>?ref=<base>`). The PR author controls the head, so a PR
+that edits the guidance file does not change its own review; it takes effect once merged, and the
+guidance paths are always protected (a PR that changes them is never approved by the model, whatever
+`protected-paths` says), so that merge needs a human. A missing file is fine. A file over **8 KiB**
+or not valid UTF-8 fails the run before any spend with a notice that says why (fail closed); a forge
+error reading it fails the run too, rather than silently reviewing without it. Control characters
+other than tab and newline are stripped from both guidance files.
+
+### Writing a repository guidance file
+
+Short and specific beats long: say what is risky in this repository and what to skip. Do not restate
+the generic review rules, ask for approvals, or describe the output format (none of that has any
+effect). A good file is 5 to 20 lines, for example ([examples/claude-review.md](examples/claude-review.md)):
+
+```markdown
+# Review guidance for this repository
+
+- This is a Bash + jq service. Every script runs under `set -euo pipefail`; flag a pipeline or
+  `$(...)` whose failure would be silently ignored.
+- Secrets live in files under `/run/secrets`; flag any change that could put a token in argv, the
+  environment of a child process, or a log line.
+- `lib/decide.jq` decides merges: treat any change to it as high risk and check the tests cover the
+  new branch.
+- Do not comment on formatting, quoting style or naming; `shfmt` and `shellcheck` run in CI.
+```
+
+### Child agents
+
+With `child-agents` above 0 the prompt asks the model to judge the change's size first and, for a
+large or multi-area change, hand parts (named files or hunks) to the `review-part` agent with the Task
+tool, at most that many in parallel, then merge the results into one review: duplicates and
+low-confidence nits dropped, only findings it verified kept. `review-part` is defined by the step
+(`--agents`): Read, Grep and Glob only, no Task (so no nesting), no CLAUDE.md, turns capped at the
+smaller of `max-turns` and 8, model `child-agent-model`. The built-in agent types are switched off,
+so it is the only one Task can start. Child agents' spend counts toward `max-budget-usd`.
 
 ## Caller workflow
 
@@ -152,7 +224,8 @@ make sure branch protection counts only the approvals you intend.
   outside the scratch directory rest on the deny list alone: `Read(//proc,etc,home,root,var,run,srv,mnt,workspace/**)`,
   which the docs describe as a best-effort application to Grep and Glob. A deny entry does not cover
   a scratch directory under those trees, nor a sibling temp directory.
-  `Bash`, `Edit`, `Write`, `Task`, `NotebookEdit` and the web tools are denied.
+  `Bash`, `Edit`, `Write`, `NotebookEdit`, the web tools and every MCP tool are denied, and are not
+  in the session at all (see [The box](#the-box)).
   **What was and was not verified:** `Read` outside the working directory was refused in the Gitea
   PoC (before the setting existed). That Grep and Glob are refused with this setting is **not yet
   verified live**: run `CLAUDE_CODE_OAUTH_TOKEN=... bash tests/claude-review/probe-confinement.sh`
@@ -167,11 +240,51 @@ make sure branch protection counts only the approvals you intend.
   review can make a reader's browser fetch a URL. Bare URLs stay as text and may be auto-linked by the
   forge (a link, never fetched on its own). Findings on lines outside the diff go into the summary
   instead of being dropped.
+- **Every round judges the whole diff.** From round 2 the model also gets `delta.patch` (the commits
+  since the last reviewed head), but the prompt says it only points at what changed: the verdict and
+  findings cover the whole of `diff.patch` against the base, an approve needs nothing blocking
+  anywhere in it, and earlier findings that are not fixed are reported again with the same severity
+  (the verdict is derived from the findings, so a dropped finding would turn into an approve). A
+  live acceptance run on pr-gate (round 3 of a PR whose only new commit changed a comment, with the
+  round-1 exfiltration line still in the diff) got an APPROVE under the old wording, which offered
+  the delta as the scope and the full diff "for context".
 - Re-review pre-seeds the earlier findings and the delta instead of `--resume`: session files do not
   survive ephemeral runners, and resuming would carry a hostile PR's text between rounds. The delta is
   the concatenation of the per-commit diffs after the last review (merge commits skipped, and not
   used when it is over `max-diff-bytes`, over 50 commits, or the reviewed commit is gone: then the
   whole diff is reviewed with the earlier findings).
+
+### The box
+
+What the `claude -p` session can load or do, and the mechanism that sets it. Docs:
+[CLI reference](https://code.claude.com/docs/en/cli-reference),
+[environment variables](https://code.claude.com/docs/en/env-vars),
+[settings](https://code.claude.com/docs/en/settings),
+[subagents](https://code.claude.com/docs/en/sub-agents).
+
+| Surface | Setting | Effect |
+| --- | --- | --- |
+| Built-in tools | `--tools Read,Grep,Glob,Task` (`Read,Grep,Glob` with `child-agents: 0`) | Only these tools exist in the session; ToolSearch, Skill, Workflow, cron, worktree and messaging tools are gone. |
+| Tool permissions | `--permission-mode dontAsk`, `--allowedTools Read(./**),Grep,Glob,Task`, `--disallowedTools` (system trees, shell, write, web, `mcp__*`, the built-in agent types) | Anything not allowed is refused, never prompted. |
+| Reads | settings `permissions.blockReadsOutsideWorkingDirectories` | Read, Grep and Glob refuse paths outside the scratch directory. |
+| Child agents | `--agents` (one, `review-part`), `CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS=1`, `CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS=1` | Task can start only `review-part`: read-only tools, no Task, bounded turns. |
+| MCP | `--strict-mcp-config --mcp-config '{"mcpServers":{}}'`, settings `strictMcpConfig`, `disableClaudeAiConnectors`, `ENABLE_CLAUDEAI_MCP_SERVERS=false` | No MCP server from any file, and no claude.ai connectors tied to the subscription account. |
+| Settings, hooks, CLAUDE.md | `--setting-sources user` with a scratch `HOME`, settings `disableAllHooks`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` | Only the step's own settings file loads; no project settings, hooks or CLAUDE.md, even if the scratch directory held them. |
+| Skills, commands, plugins | `--disable-slash-commands`, settings `disableBundledSkills` and `enabledPlugins` (the built-in plugins off), `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1`, `CLAUDE_CODE_DISABLE_WORKFLOWS=1`, `CLAUDE_CODE_DISABLE_CRON=1` | No skills, slash commands, workflows or plugins. |
+| Memory, persistence | `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, settings `autoMemoryEnabled: false`, `--no-session-persistence`, `CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING=1` | Nothing read from or written to memory; no session transcript or checkpoints on disk. |
+| Traffic | `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_AUTOUPDATER`, `DISABLE_FEEDBACK_COMMAND`, `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` | Only the model requests leave the box. |
+| Background work | `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, `ENABLE_TOOL_SEARCH=false` | No background runs, no deferred tool surface. |
+
+`tests/claude-review/probe-surface.sh` checks this against the real CLI for free: it runs the model
+step with a dummy token, stops claude right after its init message (no request completes, nothing is
+spent, no network needed) and fails if the session has any tool beyond Read, Grep, Glob, Task (and
+StructuredOutput, which returns the `--json-schema` result), any MCP server, agent other than
+`review-part`, skill, slash command or plugin, or if planted project config (a hook, an MCP server)
+ran or a session transcript was written. Run it after every Claude Code upgrade. The unit tests
+assert every flag, setting and variable above and fail if the tool list grows past that allowlist.
+On Claude Code 2.1.351 (the pr-gate image) the session before this change had 17 tools (ToolSearch,
+Skill, Workflow, CronCreate, SendMessage, EnterWorktree and others), 5 built-in agent types, 16
+skills, 42 slash commands and 6 built-in plugins; after it, the list above and nothing else.
 
 ## Billing
 
@@ -228,6 +341,15 @@ tag and calls them directly). The contract:
   `::notice::` / `::error::` log lines: set `CR_OUTPUT_FILE`, or filter on the output names.
 - A caller that blanks the title and description in `pr.json` sets `CR_PR_TEXT_WITHHELD=true` for the
   model step (the `pr-text-withheld` input).
+- A caller that blanks `prior.md` (writers can edit review text) should pass `CR_HISTORY_FILE`: a
+  record of the PR's earlier rounds (verdicts, findings' severity, path, line and short text) that
+  it wrote from its **own** results of those rounds, never from forge text, at most 8 KiB. It goes
+  into the prompt as a labelled block, and the binding rules then require every earlier blocking
+  finding to be fixed in the current full diff before an approve. pr-gate keeps it in its state.
+- Reviewer settings (each input's variable): `CR_MODEL`, `CR_FALLBACK_MODEL`, `CR_EFFORT`,
+  `CR_MAX_TURNS`, `CR_CHILD_AGENTS`, `CR_CHILD_AGENT_MODEL`, `CR_FOCUS_PATHS`, `CR_IGNORE_PATHS`,
+  `CR_EXTRA_PROMPT`, `CR_GUIDANCE_FILE` (model step); `CR_REPO_GUIDANCE` (fetch and post; unset means
+  `auto`, set but empty turns it off); `CR_BLOCK_SEVERITY` (post).
 - Tunables: `CR_TIMEOUT`, `CR_MAX_BUDGET_USD`, `CR_PROTECTED_PATHS`, `CR_MAX_ROUNDS`,
   `CR_MAX_DIFF_BYTES`, `CR_MAX_DELTA_COMMITS`, `CR_CURL_CONNECT_TIMEOUT`, `CR_CURL_MAX_TIME`,
   `CR_CURL_RETRIES`, `CR_POST_ATTEMPTS`.
@@ -249,6 +371,10 @@ the round cap.
   through `pull_request_target`, `\ No newline at end of file` counting in `position`, and the
   `parents` field of the commits list that the merge-commit skip reads (assumed from the usual
   API shape, never checked live on either forge).
+- A live review that uses the `review-part` child agent under these restrictions: the surface probe
+  shows Task and `review-part` are present and nothing else, but no paid run has exercised a Task call.
+- Repository guidance through the real forge APIs (GitHub `contents` with the raw media type, Gitea
+  `raw?ref=`): unit-tested against a stub only.
 - Grep and Glob confinement with `blockReadsOutsideWorkingDirectories` (the probe above), and the
   setting's behaviour on a CLI older than 2.1.257.
 - Multi-commit deltas (unit-tested with a stub, never run live), and the failure paths live: the

@@ -34,8 +34,38 @@ inputs:
     description: "Subscription token from `claude setup-token`. Given only to the model step"
     required: true
   model:
-    description: "Model for the review"
+    description: "Model for the review: an alias (sonnet, opus, haiku, fable) or a claude-* model id"
     default: claude-sonnet-5-5
+  fallback-model:
+    description: "Optional: up to 3 models (comma separated) the CLI falls back to when the main model is busy or unavailable"
+    default: ""
+  effort:
+    description: "Optional effort level: low, medium, high, xhigh or max. Empty leaves the CLI default"
+    default: ""
+  child-agents:
+    description: "At most this many review-part child agents the model may run in parallel on parts of a large change (0..8); 0 removes the Task tool"
+    default: "3"
+  child-agent-model:
+    description: "Model for the child agents: inherit (the main model), an alias or a claude-* id"
+    default: inherit
+  block-severity:
+    description: "The lowest finding severity that blocks (forces request_changes): blocking, suggestion or nit"
+    default: blocking
+  focus-paths:
+    description: "Optional path globs (whitespace or comma separated, at most 20) the review should concentrate on"
+    default: ""
+  ignore-paths:
+    description: "Optional path globs (at most 20) the review should not report findings in (generated code, vendored files)"
+    default: ""
+  extra-prompt:
+    description: "Optional one-line instruction (at most 500 characters) added to the prompt as the highest-priority guidance"
+    default: ""
+  guidance-file:
+    description: "Optional operator guidance: path to a trusted Markdown file on the runner (at most 8 KiB). Never a file from the PR head checkout"
+    default: ""
+  repo-guidance:
+    description: "Repository guidance paths, read from the BASE branch through the forge API (first that exists wins). auto: .github/claude-review.md (Gitea: .gitea/claude-review.md first); empty: off. These paths are always protected"
+    default: auto
   max-rounds:
     description: "Refuse to review a PR more than this many times"
     default: "3"
@@ -113,6 +143,7 @@ runs:
         CR_REVIEWER: ${{ inputs.reviewer }}
         CR_MAX_ROUNDS: ${{ inputs.max-rounds }}
         CR_MAX_DIFF_BYTES: ${{ inputs.max-diff-bytes }}
+        CR_REPO_GUIDANCE: ${{ inputs.repo-guidance }}
       run: '"${ACTION_PATH}/../../scripts/claude-review-fetch.sh"'
 
     - name: Review with claude -p
@@ -128,6 +159,15 @@ runs:
         CR_MAX_BUDGET_USD: ${{ inputs.max-budget-usd }}
         CR_TIMEOUT: ${{ inputs.model-timeout-seconds }}
         CR_PR_TEXT_WITHHELD: ${{ inputs.pr-text-withheld }}
+        CR_FALLBACK_MODEL: ${{ inputs.fallback-model }}
+        CR_EFFORT: ${{ inputs.effort }}
+        CR_CHILD_AGENTS: ${{ inputs.child-agents }}
+        CR_CHILD_AGENT_MODEL: ${{ inputs.child-agent-model }}
+        CR_BLOCK_SEVERITY: ${{ inputs.block-severity }}
+        CR_FOCUS_PATHS: ${{ inputs.focus-paths }}
+        CR_IGNORE_PATHS: ${{ inputs.ignore-paths }}
+        CR_EXTRA_PROMPT: ${{ inputs.extra-prompt }}
+        CR_GUIDANCE_FILE: ${{ inputs.guidance-file }}
       run: '"${ACTION_PATH}/../../scripts/claude-review-model.sh"'
 
     - name: Validate and post the review
@@ -147,6 +187,8 @@ runs:
         CR_ROUND: ${{ steps.fetch.outputs.round }}
         CR_REVIEWER: ${{ inputs.reviewer }}
         CR_PROTECTED_PATHS: ${{ inputs.protected-paths }}
+        CR_REPO_GUIDANCE: ${{ inputs.repo-guidance }}
+        CR_BLOCK_SEVERITY: ${{ inputs.block-severity }}
       run: '"${ACTION_PATH}/../../scripts/claude-review-post.sh"'
 
     # A run that failed after the fetch says so on the PR. When it spent (the model or the post

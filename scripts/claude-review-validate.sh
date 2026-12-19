@@ -8,8 +8,9 @@
 #    "findings": [{"path": str, "line": int>=1, "severity": blocking|suggestion|nit,
 #                  "body": str (1..2000)}]}   (at most 30 findings, no other fields)
 # Exits 1 with the reason on stderr for anything else. Then:
-#   - the verdict is derived, not trusted: any `blocking` finding forces request_changes, and
-#     request_changes without one is downgraded to comment; an approve is also downgraded to comment
+#   - the verdict is derived, not trusted: any finding at or above CR_BLOCK_SEVERITY (blocking,
+#     the default; suggestion; or nit) forces request_changes, and request_changes without one is
+#     downgraded to comment; an approve is also downgraded to comment
 #     (with a note in the summary) when protected.txt is not empty, so a PR that touches CI or other
 #     protected paths is never approved by the model;
 #   - a finding whose path:line is not on the new side of the diff cannot be an inline comment,
@@ -25,6 +26,8 @@ set -euo pipefail
 review=${1:?review.json}
 map=${2:?diffmap.json}
 protected=${3:-}
+block=${CR_BLOCK_SEVERITY:-blocking}
+[[ "$block" =~ ^(blocking|suggestion|nit)$ ]] || { echo "::error::claude-review: block-severity must be blocking, suggestion or nit" >&2; exit 1; }
 touched='[]'
 if [[ -n "$protected" && -s "$protected" ]]; then
   touched=$(jq -R . "$protected" | jq -sc .)
@@ -32,9 +35,10 @@ fi
 
 jq -e . "$review" >/dev/null 2>&1 || { echo "::error::claude-review: model output is not JSON" >&2; exit 1; }
 
-jq -c --slurpfile map "$map" --argjson touched "$touched" '
+jq -c --slurpfile map "$map" --argjson touched "$touched" --arg block "$block" '
   def fail($m): error("invalid review: " + $m);
   def isint: type == "number" and . == floor;
+  def rank: {"nit": 1, "suggestion": 2, "blocking": 3}[.];
   def defuse:
       gsub("@(?=[A-Za-z0-9_])"; "@\u200b")
     | gsub("<(?=[A-Za-z/!?])"; "<\u200b")
@@ -65,7 +69,7 @@ jq -c --slurpfile map "$map" --argjson touched "$touched" '
     | ($f | map(. + {position: ($pos["\(.path)\u0000\(.line)"])})) as $all
     | ($all | map(select(.position != null))) as $inline
     | ($all | map(select(.position == null))) as $folded
-    | (if any($f[]; .severity == "blocking") then "request_changes"
+    | (if any($f[]; (.severity | rank) >= ($block | rank)) then "request_changes"
        elif .verdict == "request_changes" then "comment"
        else .verdict end) as $v0
     | (if $v0 == "approve" and ($touched | length) > 0 then "comment" else $v0 end) as $verdict
