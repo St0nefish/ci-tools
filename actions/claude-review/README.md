@@ -59,6 +59,7 @@ one GitHub App; that is from memory and **unverified** here.) Gate merges on the
 | `max-turns` | `12` | Turn limit of the model run. |
 | `max-budget-usd` | empty | Spend cap of one model run (`--max-budget-usd`; the CLI can pass it slightly). Empty: none. |
 | `model-timeout-seconds` | `900` | Wall-clock limit of the model run; claude is killed past it and the run counts as failed. |
+| `pr-text-withheld` | `false` | `true` when the caller blanks the PR title and description before the model step on purpose (pr-gate does). The prompt then tells the model so, and missing tests or a missing description alone do not turn an approve into a comment. |
 | `protected-paths` | `.github/ .gitea/` | Prefixes (space or comma separated) whose change makes the review a `COMMENT`, never an approval. Empty turns the check off. |
 | `forge` | `auto` | `github`, `gitea`, or `auto` (Actions sets `GITEA_ACTIONS` / `GITHUB_ACTIONS`). |
 
@@ -199,6 +200,10 @@ make sure branch protection counts only the approvals you intend.
   Both come from one parse of the PR diff (`scripts/claude-review-diffmap.sh`).
 - Round 2 diffs are built from the PR's commits after the last reviewed SHA (merge commits skipped);
   a rewritten history, too large a delta or too many commits falls back to a full review.
+- List endpoints are read page by page, at most 10 pages. A page that brings no new item (by `id`,
+  else `sha`) ends the list: Gitea ignores `page` on `pulls/<n>/reviews/<id>/comments` and returns the
+  same list for every page. A repeated page of 50 or more items fails closed, since the rest of the
+  list could be unreachable; so does an 11th page of new items.
 - Failure notices and round counting use the PR's issue comments (`issues/<n>/comments` on both forges).
   The counted marker is `<!-- claude-review-failed sha=<head> round=<n> -->`, read only from the
   reviewer's own comments.
@@ -210,15 +215,19 @@ tag and calls them directly). The contract:
 
 - Set `CR_FORGE` to `github` or `gitea`. `auto` reads `GITEA_ACTIONS` / `GITHUB_ACTIONS` and **fails**
   when neither is set rather than guess.
-- Outputs (`proceed`, `dir`, `head-sha`, `round`, `posted`, `run`, `forge`) go to `$GITHUB_OUTPUT` when
+- Outputs (`proceed`, `dir`, `head-sha`, `round`, `posted`, `run`, `forge`, and from a failed fetch
+  `fail-reason`) go to `$GITHUB_OUTPUT` when
   set, else `$CR_OUTPUT_FILE`, else stdout as `name=value` lines.
 - Order: `claude-review-fetch.sh` (needs `CR_REVIEWER`), `claude-review-model.sh`,
   `claude-review-post.sh` (pass `CR_REVIEWER` too, so a failed POST can be retried after checking it did
   not land). If the model or post step fails, run `claude-review-fail.sh` with `CR_COUNTED=true`,
   `CR_ROUND`, `CR_HEAD_SHA` and a short `CR_REASON`, as the action does; otherwise the failed run is not
-  counted. If fetch fails before any spend, call it with `CR_COUNTED=false`.
+  counted. If fetch fails before any spend, call it with `CR_COUNTED=false` and its `fail-reason` output
+  as `CR_REASON` (the size cap, or a forge API read that failed or was refused as truncated).
 - Without `GITHUB_OUTPUT` and `CR_OUTPUT_FILE` the `name=value` output lines share stdout with the
   `::notice::` / `::error::` log lines: set `CR_OUTPUT_FILE`, or filter on the output names.
+- A caller that blanks the title and description in `pr.json` sets `CR_PR_TEXT_WITHHELD=true` for the
+  model step (the `pr-text-withheld` input).
 - Tunables: `CR_TIMEOUT`, `CR_MAX_BUDGET_USD`, `CR_PROTECTED_PATHS`, `CR_MAX_ROUNDS`,
   `CR_MAX_DIFF_BYTES`, `CR_MAX_DELTA_COMMITS`, `CR_CURL_CONNECT_TIMEOUT`, `CR_CURL_MAX_TIME`,
   `CR_CURL_RETRIES`, `CR_POST_ATTEMPTS`.
