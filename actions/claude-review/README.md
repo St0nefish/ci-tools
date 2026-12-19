@@ -240,6 +240,14 @@ make sure branch protection counts only the approvals you intend.
   review can make a reader's browser fetch a URL. Bare URLs stay as text and may be auto-linked by the
   forge (a link, never fetched on its own). Findings on lines outside the diff go into the summary
   instead of being dropped.
+- **Every round judges the whole diff.** From round 2 the model also gets `delta.patch` (the commits
+  since the last reviewed head), but the prompt says it only points at what changed: the verdict and
+  findings cover the whole of `diff.patch` against the base, an approve needs nothing blocking
+  anywhere in it, and earlier findings that are not fixed are reported again with the same severity
+  (the verdict is derived from the findings, so a dropped finding would turn into an approve). A
+  live acceptance run on pr-gate (round 3 of a PR whose only new commit changed a comment, with the
+  round-1 exfiltration line still in the diff) got an APPROVE under the old wording, which offered
+  the delta as the scope and the full diff "for context".
 - Re-review pre-seeds the earlier findings and the delta instead of `--resume`: session files do not
   survive ephemeral runners, and resuming would carry a hostile PR's text between rounds. The delta is
   the concatenation of the per-commit diffs after the last review (merge commits skipped, and not
@@ -333,6 +341,11 @@ tag and calls them directly). The contract:
   `::notice::` / `::error::` log lines: set `CR_OUTPUT_FILE`, or filter on the output names.
 - A caller that blanks the title and description in `pr.json` sets `CR_PR_TEXT_WITHHELD=true` for the
   model step (the `pr-text-withheld` input).
+- A caller that blanks `prior.md` (writers can edit review text) should pass `CR_HISTORY_FILE`: a
+  record of the PR's earlier rounds (verdicts, findings' severity, path, line and short text) that
+  it wrote from its **own** results of those rounds, never from forge text, at most 8 KiB. It goes
+  into the prompt as a labelled block, and the binding rules then require every earlier blocking
+  finding to be fixed in the current full diff before an approve. pr-gate keeps it in its state.
 - Reviewer settings (each input's variable): `CR_MODEL`, `CR_FALLBACK_MODEL`, `CR_EFFORT`,
   `CR_MAX_TURNS`, `CR_CHILD_AGENTS`, `CR_CHILD_AGENT_MODEL`, `CR_FOCUS_PATHS`, `CR_IGNORE_PATHS`,
   `CR_EXTRA_PROMPT`, `CR_GUIDANCE_FILE` (model step); `CR_REPO_GUIDANCE` (fetch and post; unset means

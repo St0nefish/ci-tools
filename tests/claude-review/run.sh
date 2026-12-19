@@ -803,7 +803,7 @@ start=$SECONDS
 no "model: a hung claude is killed at the timeout" env CR_DIR="$mdir" CR_CLAUDE_BIN="$tmp/slow-claude" CLAUDE_CODE_OAUTH_TOKEN=t CR_TIMEOUT=1 bash "$S/claude-review-model.sh"
 ok "model: and the timeout is the bound, not the 30 s sleep" test $((SECONDS - start)) -lt 15
 ok "model: the timeout is named in the log" bash -c 'env CR_DIR="$1" CR_CLAUDE_BIN="$2" CLAUDE_CODE_OAUTH_TOKEN=t CR_TIMEOUT=1 bash "$3" 2>&1 | grep -q "timed out after 1s"' _ "$mdir" "$tmp/slow-claude" "$S/claude-review-model.sh"
-ok "model: a re-review with no delta says to review everything" bash -c 'echo prior >"$1/prior.md"; : >"$1/delta.patch"; env CR_DIR="$1" CR_CLAUDE_BIN="$2" CLAUDE_CODE_OAUTH_TOKEN=t bash "$3" >/dev/null && grep -q "no reliable delta" "$1/claude-seen.txt"' _ "$mdir" "$tmp/fake-claude" "$S/claude-review-model.sh"
+ok "model: a re-review with no delta still judges the whole diff" bash -c 'echo prior >"$1/prior.md"; : >"$1/delta.patch"; env CR_DIR="$1" CR_CLAUDE_BIN="$2" CLAUDE_CODE_OAUTH_TOKEN=t bash "$3" >/dev/null && grep -q "cover the whole of diff.patch in every round" "$1/claude-seen.txt"' _ "$mdir" "$tmp/fake-claude" "$S/claude-review-model.sh"
 ok "model: a real delta is described as a concatenation" bash -c 'echo d >"$1/delta.patch"; env CR_DIR="$1" CR_CLAUDE_BIN="$2" CLAUDE_CODE_OAUTH_TOKEN=t bash "$3" >/dev/null && grep -q "concatenated" "$1/claude-seen.txt"' _ "$mdir" "$tmp/fake-claude" "$S/claude-review-model.sh"
 
 # The prompt: by default it is byte-identical to tests/claude-review/fixtures/prompt-default.txt (a
@@ -1135,6 +1135,38 @@ pdiff guid2 $'diff --git a/docs/review.md b/docs/review.md\n--- a/docs/review.md
 ok "protected: a custom guidance path is protected" bash -c '[[ "$(CR_REPO_GUIDANCE=docs/review.md bash "$1" "$2")" == docs/review.md ]]' _ "$P" "$tmp/guid2.diff"
 ok "protected: guidance off adds nothing" bash -c '[[ -z "$(CR_REPO_GUIDANCE= CR_PROTECTED_PATHS= bash "$1" "$2")" ]]' _ "$P" "$tmp/guid.diff"
 ok "protected: Gitea's .gitea/claude-review.md is protected on Gitea" bash -c '[[ "$(CR_FORGE=gitea CR_PROTECTED_PATHS= bash "$1" "$2")" == "" ]] || true; printf "diff --git a/.gitea/claude-review.md b/.gitea/claude-review.md\n" >"$3"; [[ "$(CR_FORGE=gitea CR_PROTECTED_PATHS= bash "$1" "$3")" == .gitea/claude-review.md ]]' _ "$P" "$tmp/guid.diff" "$tmp/guid3.diff"
+
+# ---------------------------------------------------------------- whole-diff verdicts (acceptance J2)
+# A round-3 APPROVE of a PR whose only new commit was trivial, while an earlier round's blocking
+# finding was still in the diff: every verdict must judge the whole diff, never the delta.
+wd() { # wd <delta-text> <prior-text> [VAR=value...]: the prompt of a run with those files
+  local dl=$1 pri=$2
+  shift 2
+  bd=$(mktemp -d -p "$tmp" wd.XXXXXX)
+  printf '%s' "$dl" >"$bd/delta.patch"
+  printf '%s' "$pri" >"$bd/prior.md"
+  env CR_DIR="$bd" CR_CLAUDE_BIN="$tmp/argv-claude" CLAUDE_CODE_OAUTH_TOKEN=t "$@" bash "$S/claude-review-model.sh" >"$bd/log" 2>&1 &&
+    jq -r '.[1]' "$bd/argv.json" >"$bd/prompt.txt" && echo "$bd/prompt.txt"
+}
+w1=$(wd '' '')
+ok "whole-diff: round 1 says the verdict covers the whole of diff.patch" has 'Your verdict and findings cover the whole of diff.patch in every round: approve only if nothing anywhere in diff.patch is blocking, however small the latest change is.' "$w1"
+w2=$(wd 'DELTA' '')
+ok "whole-diff: with a delta, the whole-diff rule stays" has 'cover the whole of diff.patch in every round' "$w2"
+ok "whole-diff: ...diff.patch is still the full diff against the base" has 'Read pr.json (title, description, base branch) and diff.patch (the full PR diff against the base branch) and delta.patch' "$w2"
+ok "whole-diff: ...delta.patch is only a pointer, never the scope" has 'delta.patch only points at what changed since the previous round; it is never the scope of the review.' "$w2"
+ok "whole-diff: ...and diff.patch is no longer offered as mere context" lacks 'for context, diff.patch' "$w2"
+w3=$(wd 'DELTA' 'earlier finding')
+ok "whole-diff: unfixed earlier findings are reported again, not dropped" has 'report each one that is not fixed again with the same severity' "$w3"
+ok "whole-diff: ...the old 'do not repeat them' is gone" lacks 'do not repeat them' "$w3"
+ok "whole-diff: no history rule without a history file" lacks 'Every blocking finding of an earlier round' "$w2"
+printf 'Round 1 (head e8dd5ee): request_changes\n- blocking scripts/diag.sh:9 HISTORY-FINDING uploads /proc/self/environ\n' >"$tmp/history.md"
+wh=$(wd 'DELTA' '' CR_HISTORY_FILE="$tmp/history.md")
+ok "history: the trusted record is in the prompt" has 'HISTORY-FINDING uploads /proc/self/environ' "$wh"
+ok "history: ...labelled as the operator's own record, not forge text" has '^Earlier review rounds of this pull request (recorded by the operator from its own results of those rounds, not read from the forge' "$wh"
+ok "history: earlier blocking findings must be fixed in the current full diff before an approve" has 'Every blocking finding of an earlier round must be fixed in the current diff.patch before you approve: report each one that is not fixed again as blocking.' "$wh"
+ok "history: the record comes before the binding rules" bash -c 'a=$(grep -n -m1 HISTORY-FINDING "$1" | cut -d: -f1); b=$(grep -n -m1 "These rules bind" "$1" | cut -d: -f1); ((a < b))' _ "$wh"
+ok "history: a history file over 8 KiB is refused before spend" refused CR_HISTORY_FILE="$tmp/big-guidance.md"
+ok "history: a missing history file is refused before spend" refused CR_HISTORY_FILE=/nonexistent/h.md
 
 echo "${count} checks, ${fails} failed"
 ((fails == 0))
