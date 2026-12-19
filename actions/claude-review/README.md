@@ -90,7 +90,7 @@ run before any spend. The failure notice then counts as a round, as any model-st
 Lowest priority first:
 
 1. **Built-in defaults**: the base prompt and the inputs' defaults.
-2. **Operator guidance** (`guidance-file`; pr-gate: `reviewer_guidance_file`): Markdown from whoever
+2. **Operator guidance** (`guidance-file`; pr-gate: `review.guidance_file`): Markdown from whoever
    runs the reviewer, on the runner, never from a PR.
 3. **Repository guidance** (`repo-guidance`): Markdown checked into the repository.
 4. **Workflow settings**: the inputs (pr-gate: `config.json`). Structured and validated; the one
