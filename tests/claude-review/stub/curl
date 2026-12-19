@@ -7,6 +7,8 @@
 #   Failures: a missing GET file is an HTTP error (exit 22, like curl -f). A POST succeeds with `{}`
 #   (or the POST-<name> file) unless "POST-<name>.failn" holds a number: that many POSTs fail first.
 #   "GET-<name>.failn" works the same for GETs of that file.
+#   Status mode (`-w '%{http_code}' -o <file>`, no -f, as cr_get_optional sends): the body goes to the
+#   -o file and the code to stdout: 200 when the file exists, else 404; a failn failure answers 500.
 # POST bodies (--data-binary @file) are kept as post-<n>.json, each request as req-<n> ("METHOD path
 # Authorization-header", the header read from the `-K -` config on stdin like the real scripts send
 # it, or from -H), and each full argument list as argv-<n> (tests assert no token is in it).
@@ -15,10 +17,15 @@ body=""
 url=""
 accept=""
 auth=""
+ofile=""
+wfmt=""
 argv=("$@")
 while (($#)); do
   case "$1" in
     -X) method=$2; shift ;;
+    -o) ofile=$2; shift ;;
+    -w) wfmt=$2; shift ;;
+    --max-filesize | --connect-timeout | --max-time | --retry | --retry-delay) shift ;;
     --data-binary) body=${2#@}; shift ;;
     -H) case "$2" in Accept:*) accept=$2 ;; Authorization:*) auth=$2 ;; esac; shift ;;
     -K)
@@ -47,6 +54,18 @@ echo "$method $path ${auth}" >"$STUB_LOG/req-$n"
 printf '%s\n' "${argv[*]}" >"$STUB_LOG/argv-$n"
 [[ -n "$body" ]] && cp "$body" "$STUB_LOG/post-$n.json"
 failn=$STUB_DIR/$method-$name.failn
+if [[ -n "$wfmt" ]]; then
+  if [[ -f "$failn" ]] && (($(<"$failn") > 0)); then
+    echo $(($(<"$failn") - 1)) >"$failn"
+    printf 500
+  elif [[ -f "$file" ]]; then
+    cat "$file" >"$ofile"
+    printf 200
+  else
+    printf 404
+  fi
+  exit 0
+fi
 if [[ -f "$failn" ]] && (($(<"$failn") > 0)); then
   echo $(($(<"$failn") - 1)) >"$failn"
   echo "stub: injected failure for $method-$name" >&2

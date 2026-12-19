@@ -129,3 +129,93 @@ cr_get_all() {
     all=$(jq -c -s '.[0] + .[1]' <<<"$all"$'\n'"$fresh") || return 1
   done
 }
+
+# ---------------------------------------------------------------- reviewer settings and guidance
+
+# cr_valid_model <name>: a model alias the CLI accepts (sonnet, opus, haiku, fable) or a full
+# claude-* model id; nothing else reaches --model.
+cr_valid_model() { [[ "$1" =~ ^(sonnet|opus|haiku|fable|claude-[a-z0-9][a-z0-9.-]{1,62})$ ]]; }
+
+# cr_int_in <value> <lo> <hi>: a decimal integer in lo..hi.
+cr_int_in() { [[ "$1" =~ ^[0-9]{1,9}$ ]] && ((10#$1 >= $2 && 10#$1 <= $3)); }
+
+# cr_globs <list>: whitespace or comma separated path globs, printed back as `a`, `b` for the prompt.
+# Fails on more than 20 entries or any character outside letters, digits and . _ / * ? { } @ + -.
+cr_globs() {
+  local g s="" n=0
+  local -a items
+  read -ra items <<<"${1//,/ }"
+  for g in "${items[@]}"; do
+    [[ "$g" =~ ^[A-Za-z0-9._/*?{}@+-]{1,200}$ ]] || return 1
+    n=$((n + 1))
+    s+="${s:+, }\`$g\`"
+  done
+  ((n <= 20)) || return 1
+  printf '%s' "$s"
+}
+
+# cr_clean_text: stdin to stdout without control characters other than tab and newline (CR, ESC,
+# NUL and the like), so a guidance text cannot hide content from a human reader or a terminal.
+cr_clean_text() { LC_ALL=C tr -d '\000-\010\013-\037\177'; }
+
+# CR_GUIDANCE_MAX_BYTES: the cap on each guidance file (operator and repository): 8 KiB.
+CR_GUIDANCE_MAX_BYTES=8192
+
+# cr_guidance_text <file>: the file's text, checked and cleaned, on stdout. Fails (the reason on
+# stdout, for the caller's error) when it is not a readable regular file, is larger than
+# CR_GUIDANCE_MAX_BYTES or is not valid UTF-8. Control characters are stripped.
+cr_guidance_text() {
+  local f=$1 n
+  [[ -f "$f" && -r "$f" ]] || { echo "not a readable file"; return 1; }
+  n=$(wc -c <"$f")
+  ((n <= CR_GUIDANCE_MAX_BYTES)) || { echo "${n} bytes, more than the ${CR_GUIDANCE_MAX_BYTES}-byte cap"; return 1; }
+  iconv -f UTF-8 -t UTF-8 "$f" >/dev/null 2>&1 || { echo "not valid UTF-8"; return 1; }
+  cr_clean_text <"$f"
+}
+
+# cr_guidance_paths: the repository guidance paths to try, in order, one per line. CR_REPO_GUIDANCE
+# unset or `auto`: .gitea/claude-review.md then .github/claude-review.md on Gitea, .github/claude-review.md on
+# GitHub; set but empty: none (repository guidance off); else its whitespace or comma separated
+# entries. Fails on an entry that is not a plain relative path (letters, digits, . _ / -, no `..`).
+cr_guidance_paths() {
+  local p
+  if [[ -z "${CR_REPO_GUIDANCE+x}" || "$CR_REPO_GUIDANCE" == auto ]]; then
+    [[ "${CR_FORGE:-}" == gitea ]] && echo .gitea/claude-review.md
+    echo .github/claude-review.md
+    return 0
+  fi
+  for p in $(tr ',' ' ' <<<"$CR_REPO_GUIDANCE"); do
+    [[ "$p" =~ ^[A-Za-z0-9._-][A-Za-z0-9._/-]{0,199}$ && "$p" != *..* && "$p" != */ ]] ||
+      { echo "::error::claude-review: repo-guidance path '${p:0:60}' must be a plain relative file path" >&2; return 1; }
+    echo "$p"
+  done
+}
+
+# cr_get_optional <path> <accept> <out-file>: GET <api>/<path> into the file, at most 64 KiB.
+# Exit 0 when found, 3 when the forge answers 404 (the file is absent), 1 on any other failure.
+cr_get_optional() {
+  local tok=${CR_TOKEN//\\/\\\\} code
+  tok=${tok//\"/\\\"}
+  [[ "${CR_TOKEN:-}" != *$'\n'* ]] || { echo "::error::CR_TOKEN contains a newline" >&2; return 1; }
+  code=$(printf 'header = "Authorization: token %s"\n' "$tok" |
+    curl -K - -sS --connect-timeout "${CR_CURL_CONNECT_TIMEOUT:-10}" --max-time "${CR_CURL_MAX_TIME:-60}" \
+      --retry "${CR_CURL_RETRIES:-3}" --retry-delay 2 --max-filesize 65536 \
+      -H "Accept: $2" -o "$3" -w '%{http_code}' "$(cr_api_base)/$1") || return 1
+  case "$code" in
+    2??) return 0 ;;
+    404) return 3 ;;
+    *) echo "::error::claude-review: GET $1 answered HTTP ${code}" >&2; return 1 ;;
+  esac
+}
+
+# cr_get_base_file <path> <base-ref> <out-file>: one file of the BASE branch (never the PR head) as
+# raw bytes; exit codes as cr_get_optional.
+cr_get_base_file() {
+  local ref
+  ref=$(jq -rn --arg r "$2" '$r | @uri')
+  if [[ "$CR_FORGE" == gitea ]]; then
+    cr_get_optional "repos/${CR_REPO}/raw/$1?ref=${ref}" '*/*' "$3"
+  else
+    cr_get_optional "repos/${CR_REPO}/contents/$1?ref=${ref}" 'application/vnd.github.raw' "$3"
+  fi
+}

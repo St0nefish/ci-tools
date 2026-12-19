@@ -4,11 +4,17 @@
 #
 # Env: CR_FORGE (github|gitea|auto), CR_SERVER, CR_REPO, CR_PR, CR_TOKEN, CR_REVIEWER (login of the
 #   reviewer identity: only its reviews and failure notices carry a trusted marker), CR_MAX_ROUNDS,
-#   CR_MAX_DIFF_BYTES (also caps the delta), CR_MAX_DELTA_COMMITS (default 50).
+#   CR_MAX_DIFF_BYTES (also caps the delta), CR_MAX_DELTA_COMMITS (default 50), CR_REPO_GUIDANCE
+#   (the repository guidance paths to try, see cr_guidance_paths; set but empty turns it off).
 # Writes in $CR_DIR (a new mktemp dir when unset): pr.json (title, body, head/base), diff.patch (the
 #   full PR diff), delta.patch (what changed since the last reviewed sha; empty on round 1 and
 #   whenever no reliable delta exists: then prior.md, if any, goes with a full re-review),
-#   prior.md (earlier findings), diffmap.json (see claude-review-diffmap.sh).
+#   prior.md (earlier findings), diffmap.json (see claude-review-diffmap.sh), and repo-guidance.md
+#   when the repository has a guidance file.
+# Repository guidance is read from the tip of the PR's BASE branch through the forge API, never from
+#   the PR head: the PR author controls the head, so a PR that edits the guidance file does not
+#   change its own review. The first path of CR_REPO_GUIDANCE that exists is used; none existing is
+#   fine. A file over 8 KiB or not valid UTF-8 fails the run before any spend (fail closed).
 # Outputs (GITHUB_OUTPUT, else CR_OUTPUT_FILE, else stdout): proceed (true|false), dir, head-sha, round,
 #   and on failure fail-reason: a short fixed phrase naming the class of failure (the size cap, or a
 #   forge API read that failed or was refused as truncated), for the failure notice's CR_REASON.
@@ -29,6 +35,9 @@ cr_resolve_forge
 max_rounds=${CR_MAX_ROUNDS:-3}
 max_bytes=${CR_MAX_DIFF_BYTES:-300000}
 max_delta_commits=${CR_MAX_DELTA_COMMITS:-50}
+[[ "$max_bytes" =~ ^[1-9][0-9]{0,9}$ ]] || { echo "::error::claude-review: max-diff-bytes must be a positive integer" >&2; exit 1; }
+[[ "$max_rounds" =~ ^[0-9]{1,4}$ ]] || { echo "::error::claude-review: max-rounds must be a non-negative integer" >&2; exit 1; }
+guidance_paths=$(cr_guidance_paths) || exit 1
 dir=${CR_DIR:-$(mktemp -d)}
 fail_reason="the forge API could not be read in full: a request failed, or a list was refused as truncated"
 trap 'rc=$?; ((rc == 0)) || cr_out fail-reason "$fail_reason"' EXIT
@@ -101,6 +110,31 @@ if (($(wc -c <"$dir/diff.patch") > max_bytes)); then
   exit 1
 fi
 bash "$here/claude-review-diffmap.sh" <"$dir/diff.patch" >"$dir/diffmap.json"
+
+# Repository guidance: from the base branch tip, never the head (see the header).
+base_ref=$(jq -r '.base' "$dir/pr.json")
+rm -f "$dir/repo-guidance.md"
+for gp in $guidance_paths; do
+  grc=0
+  cr_get_base_file "$gp" "$base_ref" "$dir/repo-guidance.raw" || grc=$?
+  if ((grc == 3)); then
+    rm -f "$dir/repo-guidance.raw"
+    continue
+  elif ((grc != 0)); then
+    fail_reason="the repository guidance file could not be read from the base branch"
+    exit 1
+  fi
+  if ! cr_guidance_text "$dir/repo-guidance.raw" >"$dir/repo-guidance.md"; then
+    why=$(cat "$dir/repo-guidance.md")
+    rm -f "$dir/repo-guidance.md" "$dir/repo-guidance.raw"
+    fail_reason="the repository guidance file ${gp} on ${base_ref} is refused: ${why}"
+    echo "::error::claude-review: ${fail_reason}" >&2
+    exit 1
+  fi
+  rm -f "$dir/repo-guidance.raw"
+  echo "claude-review: repository guidance from ${gp} on ${base_ref} ($(wc -c <"$dir/repo-guidance.md") bytes)"
+  break
+done
 
 # Delta since the last reviewed sha: the per-commit diffs of the PR commits after it (merge commits
 # skipped: their diff would be the base branch's unrelated changes). It is a concatenation, not a net
