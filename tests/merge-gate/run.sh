@@ -315,9 +315,10 @@ for forge in github gitea; do
   jq -nc --arg s "$SHA" '[{number: 3, head: {sha: "ffffffffffffffffffffffffffffffffffffffff"}}]' >"$d/GET-repos_o_r_pulls"
   jq -nc --arg s "$SHA" '[{number: 8, head: {sha: $s}}]' >"$d/GET-repos_o_r_pulls.page2"
   ok "$forge workflow_run: finds the PR with that head on page 2" state_is success CR_PR="" CR_HEAD_SHA="$SHA"
-  # more than 10 pages is an error, not a silent truncation
+  # more than 10 pages is an error, not a silent truncation (each page brings a new PR: a page that
+  # only repeats earlier ones is the end of the list)
   setup $forge stonefish '[]' build=success test=success
-  for pg in 2 3 4 5 6 7 8 9 10 11; do jq -nc '[{number: 3, head: {sha: "ffffffffffffffffffffffffffffffffffffffff"}}]' >"$d/GET-repos_o_r_pulls.page$pg"; done
+  for pg in 2 3 4 5 6 7 8 9 10 11; do jq -nc --argjson n "$((100 + pg))" '[{id: $n, number: $n, head: {sha: "ffffffffffffffffffffffffffffffffffffffff"}}]' >"$d/GET-repos_o_r_pulls.page$pg"; done
   jq -nc '[{number: 3, head: {sha: "ffffffffffffffffffffffffffffffffffffffff"}}]' >"$d/GET-repos_o_r_pulls"
   no "$forge sweep: more than 10 pages of PRs fails loudly" gate CR_PR="" MG_SWEEP=true
   no "$forge workflow_run: more than 10 pages of PRs fails loudly" gate CR_PR="" CR_HEAD_SHA="$SHA"
@@ -329,7 +330,7 @@ for forge in github gitea; do
   echo "[$(chg 2 claude-reviewer)]" >"$d/${P}_pulls_7_reviews.page2"
   ok "$forge reviews: a later request-changes on page 2 withdraws the approval" state_is pending
   setup $forge hermes-bot "[$(ap 1 mallory)]" "${green[@]}"
-  for pg in 2 3 4 5 6 7 8 9 10 11; do echo "[$(ap 2 mallory)]" >"$d/${P}_pulls_7_reviews.page$pg"; done
+  for pg in 2 3 4 5 6 7 8 9 10 11; do echo "[$(ap $((100 + pg)) mallory)]" >"$d/${P}_pulls_7_reviews.page$pg"; done
   no "$forge reviews: more than 10 pages of reviews fails (an old approval could resurface)" gate
 
   # a second bot does not approve for a bot PR; neither does a bot reviewing another bot's PR

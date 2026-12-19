@@ -51,6 +51,9 @@ inputs:
   model-timeout-seconds:
     description: "Wall-clock limit for the model run; claude is killed past it and the run counts as failed"
     default: "900"
+  pr-text-withheld:
+    description: "true when the caller blanks the PR title and description before the model step on purpose: the prompt then says so, and missing tests or a missing description alone do not turn an approve into a comment"
+    default: "false"
   protected-paths:
     description: "Path prefixes (whitespace or comma separated) a PR may not touch and still be APPROVED by the model: such a PR gets a COMMENT. Empty disables the check"
     default: ".github/ .gitea/"
@@ -124,6 +127,7 @@ runs:
         CR_MAX_TURNS: ${{ inputs.max-turns }}
         CR_MAX_BUDGET_USD: ${{ inputs.max-budget-usd }}
         CR_TIMEOUT: ${{ inputs.model-timeout-seconds }}
+        CR_PR_TEXT_WITHHELD: ${{ inputs.pr-text-withheld }}
       run: '"${ACTION_PATH}/../../scripts/claude-review-model.sh"'
 
     - name: Validate and post the review
@@ -161,7 +165,7 @@ runs:
         CR_HEAD_SHA: ${{ steps.fetch.outputs.head-sha }}
         CR_ROUND: ${{ steps.fetch.outputs.round }}
         CR_COUNTED: ${{ steps.model.outcome == 'failure' || steps.post.outcome == 'failure' }}
-        CR_REASON: ${{ (steps.model.outcome == 'failure' && 'the model run failed or timed out') || (steps.post.outcome == 'failure' && 'the review could not be validated or posted') || 'the pull request could not be fetched (for example the diff is too large)' }}
+        CR_REASON: ${{ (steps.model.outcome == 'failure' && 'the model run failed or timed out') || (steps.post.outcome == 'failure' && 'the review could not be validated or posted') || steps.fetch.outputs.fail-reason || 'the pull request could not be fetched' }}
         CR_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: '"${ACTION_PATH}/../../scripts/claude-review-fail.sh"'
 

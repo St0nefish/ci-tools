@@ -99,17 +99,33 @@ cr_out() {
 # GitHub reads per_page, Gitea reads limit (its maximum is 50). Fails (non-zero) when a request
 # fails or when there is still data after page 10: a silently truncated list could hide a newer
 # review or PR.
+# Some endpoints ignore `page` (Gitea's pulls/{n}/reviews/{id}/comments returns the same list for
+# every page), so an item is keyed by .id (else .sha, else its whole JSON) and a page that brings no
+# new key is the end of the list. A repeated page that is full (50 or more items) could be a server
+# that ignores page but honours limit, with the rest of the list unreachable: that fails too.
 cr_get_all() {
-  local p sep='?' page all='[]'
+  local p sep='?' page all='[]' fresh n
   [[ "$1" == *\?* ]] && sep='&'
   for p in 1 2 3 4 5 6 7 8 9 10 11; do
     page=$(cr_get "$1${sep}page=${p}&per_page=100&limit=50") || return 1
     jq -e 'type == "array"' <<<"$page" >/dev/null || { echo "::error::$1: expected a JSON array" >&2; return 1; }
-    [[ "$(jq 'length' <<<"$page")" -gt 0 ]] || { echo "$all"; return 0; }
+    n=$(jq 'length' <<<"$page")
+    ((n > 0)) || { echo "$all"; return 0; }
+    fresh=$(jq -c -s 'def k: (.id // .sha // tojson) | tostring;
+      (reduce (.[0][] | k) as $x ({}; .[$x] = true)) as $seen
+      | [.[1][] | select($seen[k] | not)]' <<<"$all"$'\n'"$page") || return 1
+    if [[ "$fresh" == '[]' ]]; then
+      if ((n >= 50)); then
+        echo "::error::$1: page ${p} repeats earlier results and is full, so the server ignores paging and the rest of the list may be unreachable; refusing to act on a truncated list" >&2
+        return 1
+      fi
+      echo "$all"
+      return 0
+    fi
     if ((p == 11)); then
       echo "::error::$1: more than 10 pages of results; refusing to act on a truncated list" >&2
       return 1
     fi
-    all=$(jq -c -s 'add' <<<"$all"$'\n'"$page") || return 1
+    all=$(jq -c -s '.[0] + .[1]' <<<"$all"$'\n'"$fresh") || return 1
   done
 }

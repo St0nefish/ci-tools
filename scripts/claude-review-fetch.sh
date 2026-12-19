@@ -9,7 +9,9 @@
 #   full PR diff), delta.patch (what changed since the last reviewed sha; empty on round 1 and
 #   whenever no reliable delta exists: then prior.md, if any, goes with a full re-review),
 #   prior.md (earlier findings), diffmap.json (see claude-review-diffmap.sh).
-# Outputs (GITHUB_OUTPUT, else CR_OUTPUT_FILE, else stdout): proceed (true|false), dir, head-sha, round.
+# Outputs (GITHUB_OUTPUT, else CR_OUTPUT_FILE, else stdout): proceed (true|false), dir, head-sha, round,
+#   and on failure fail-reason: a short fixed phrase naming the class of failure (the size cap, or a
+#   forge API read that failed or was refused as truncated), for the failure notice's CR_REASON.
 # Stops with proceed=false when the round cap is reached, the head was already reviewed, or the head
 # moved while the diff was being fetched.
 #
@@ -28,6 +30,8 @@ max_rounds=${CR_MAX_ROUNDS:-3}
 max_bytes=${CR_MAX_DIFF_BYTES:-300000}
 max_delta_commits=${CR_MAX_DELTA_COMMITS:-50}
 dir=${CR_DIR:-$(mktemp -d)}
+fail_reason="the forge API could not be read in full: a request failed, or a list was refused as truncated"
+trap 'rc=$?; ((rc == 0)) || cr_out fail-reason "$fail_reason"' EXIT
 mkdir -p "$dir"
 cr_out dir "$dir"
 
@@ -92,6 +96,7 @@ if [[ "$head_after" != "$head_sha" ]]; then
   exit 0
 fi
 if (($(wc -c <"$dir/diff.patch") > max_bytes)); then
+  fail_reason="the diff is larger than ${max_bytes} bytes"
   echo "::error::claude-review: the diff is larger than ${max_bytes} bytes; refusing to spend on it" >&2
   exit 1
 fi
