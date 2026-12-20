@@ -1449,7 +1449,8 @@ stub() { # stub [VAR=value...]: the model step with the stub backend in a fresh 
   sd=$(mktemp -d -p "$tmp" stub.XXXXXX)
   [[ -z "${stub_mode:-}" ]] || echo "$stub_mode" >"$sd/stub-mode"
   [[ -z "${stub_out:-}" ]] || printf '%s' "$stub_out" >"$sd/stub-output.json"
-  env CR_DIR="$sd" CR_BACKEND_ADAPTER="$SB" STUB_TOKEN=stub-secret CR_TOKEN=forge-secret CR_MAX_BUDGET_USD= "$@" \
+  env CR_DIR="$sd" CR_BACKEND_ADAPTER="$SB" STUB_TOKEN=stub-secret CR_TOKEN=forge-secret CR_MAX_BUDGET_USD= \
+    GITHUB_OUTPUT="$sd/step-out" "$@" \
     bash "$S/claude-review-model.sh" >"$sd/log" 2>&1
 }
 stub_rc() { # stub_rc <want> [VAR=value...]: the step exits with <want>
@@ -1491,9 +1492,9 @@ ok "backend: the claude adapter runs the same output" env CR_DIR="$cd_same" CR_C
 ok "backend: ...and both write the same review.json" cmp "$cd_same/review.json" "$sd/review.json"
 # exit codes: 64 refused before spend (uncounted), anything else after the start counted
 stub_mode=refuse ok "backend: an adapter refusal (64) is exit 64" stub_rc 64
-ok "backend: ...and says refused=true" has '^refused=true$' "$sd/log"
+ok "backend: ...and says refused=true" has '^refused=true$' "$sd/step-out"
 stub_mode=fail ok "backend: an adapter failure after the start is exit 1" stub_rc 1
-ok "backend: ...and not refused" lacks 'refused=true' "$sd/log"
+ok "backend: ...and not refused" bash -c '! grep -q refused=true "$1" 2>/dev/null' _ "$sd/step-out"
 stub_mode='timeout' ok "backend: an adapter timeout is exit 124" stub_rc 124
 ok "backend: ...named in the log" has 'timed out' "$sd/log"
 stub_mode=badjson ok "backend: a result that is not JSON fails (counted)" stub_rc 1
