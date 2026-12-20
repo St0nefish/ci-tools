@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Spend gate: decides whether this event may start a review. Fails closed.
 #
-# A review spends the owner's Claude account, so it runs only when the forge-set event fields
+# A review spends the owner's model account, so it runs only when the forge-set event fields
 # (which PR content cannot spoof) say so:
 #   - the event is the labeling of CR_LABEL (default claude-review), by a login in
 #     CR_ALLOWED_LABELERS, and

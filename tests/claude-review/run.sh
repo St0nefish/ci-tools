@@ -1442,11 +1442,35 @@ ok "golden: every setting" golden settings CR_MODEL=opus CR_FALLBACK_MODEL=sonne
   CR_FOCUS_PATHS='src/** lib/*.sh' CR_IGNORE_PATHS=vendor/** CR_PR_TEXT_WITHHELD=true
 box_bin=$tmp/argv-claude-older ok "golden: a CLI older than 2.1.351" golden older
 
+# ---------------------------------------------------------------- the backend contract
+# the claude backend: pre-spend refusals are 64 too
+rc64() { local rc=0; box "$@" || rc=$?; [[ $rc -eq 64 ]] || { echo "exit $rc"; cat "$bd/log"; return 1; }; }
+ok "claude backend: a bad model is refused with 64" rc64 CR_MODEL=gpt-4
+ok "claude backend: a missing token is refused with 64" rc64 CLAUDE_CODE_OAUTH_TOKEN=
+box_bin=$tmp/old-claude ok "claude backend: a CLI that cannot confine reads is refused with 64" rc64
+ok "claude backend: CR_BACKEND=claude is the default" box CR_BACKEND=claude
+ok "claude backend: CR_BACKEND_EXEC names the CLI (CR_CLAUDE_BIN is its old name)" bash -c 'd=$(mktemp -d -p "$1"); env CR_DIR="$d" CR_BACKEND_EXEC="$2" CLAUDE_CODE_OAUTH_TOKEN=t bash "$3" >/dev/null 2>&1 && test -s "$d/argv.json"' _ "$tmp" "$tmp/argv-claude" "$S/claude-review-model.sh"
+# the core is backend-neutral: no vendor, model or CLI name outside scripts/backends/, apart from the
+# script names (claude-review-*, renamed in a later release) and the old variable kept as an alias
+core_neutral() {
+  local f bad=0
+  for f in "$S"/claude-review-{model,prompt,fetch,post,fail,gate,diffmap,validate,protected,lib,envcheck}.sh; do
+    if sed -e 's/claude-review//g' -e 's/CR_CLAUDE_BIN//g' "$f" | grep -niE 'claude|anthropic|sonnet|opus|haiku|fable'; then
+      echo "^ in $f"
+      bad=1
+    fi
+  done
+  ((bad == 0))
+}
+ok "core: no backend names in the core scripts" core_neutral
+ok "core: the claude backend lives in scripts/backends" test -f "$S/backends/claude.sh" -a -f "$S/backends/claude.json"
+
 # ---------------------------------------------------------------- Action defaults
 A=$root/actions/claude-review/action.yml
 input_default() { awk -v k="  $1:" '$0 == k {f = 1; next} f && /^  [a-z]/ {exit} f && /^    default:/ {sub(/^    default: */, ""); gsub(/"/, ""); print; exit}' "$A"; }
 ok "action: max-budget-usd defaults to 2 (a spend cap is on unless the caller clears it)" test "$(input_default max-budget-usd)" = 2
 ok "action: child-agents defaults to 0" test "$(input_default child-agents)" = 0
+ok "action: a model step refused before spend (refused=true) is not counted" grep -qF "CR_COUNTED: \${{ (steps.model.outcome == 'failure' && steps.model.outputs.refused != 'true') || steps.post.outcome == 'failure' }}" "$A"
 
 echo "${count} checks, ${fails} failed"
 ((fails == 0))

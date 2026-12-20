@@ -1,0 +1,27 @@
+{
+  "name": "claude",
+  "contract": 1,
+  "token_env": "CLAUDE_CODE_OAUTH_TOKEN",
+  "model_pattern": "^(sonnet|opus|haiku|fable|claude-[a-z0-9][a-z0-9.-]{1,62})$",
+  "default_model": "claude-sonnet-5-5",
+  "supports": {
+    "children": true,
+    "budget_usd": true,
+    "effort": true,
+    "fallback_models": 3,
+    "json_schema": "native"
+  },
+  "enforces": [
+    "fs_read_workdir",
+    "no_exec",
+    "no_write",
+    "no_web",
+    "no_mcp",
+    "no_persistence",
+    "no_user_config",
+    "no_telemetry"
+  ],
+  "delegation_hint": "the review-part agent with the Task tool",
+  "envcheck": "claude-envcheck.sh",
+  "credential_pattern": "sk-ant-[A-Za-z0-9_-]{10,}"
+}

@@ -271,6 +271,10 @@ make sure branch protection counts only the approvals you intend.
 
 ## Isolation
 
+The model step is backend-neutral; what follows is the `claude` backend
+(`scripts/backends/claude.sh`). Any backend gets the same request, environment and credential
+handling, and must enforce the same capabilities (`scripts/backends/README.md`).
+
 - `claude -p` runs from an empty scratch directory, never a checkout of the PR head: under `-p` a
   repository's own `.claude/settings.json` hooks and `.mcp.json` servers load with no trust prompt.
 - Diff, title, body and earlier findings are untrusted input, fetched from the forge API into files.
@@ -435,6 +439,13 @@ tag and calls them directly). The contract:
   `CR_MAX_TURNS`, `CR_CHILD_AGENTS`, `CR_CHILD_AGENT_MODEL`, `CR_FOCUS_PATHS`, `CR_IGNORE_PATHS`,
   `CR_EXTRA_PROMPT`, `CR_GUIDANCE_FILE` (model step); `CR_REPO_GUIDANCE` (fetch and post; unset means
   `auto`, set but empty turns it off); `CR_BLOCK_SEVERITY` (post).
+- Backend: the model step runs a backend adapter (`scripts/backends/`, contract in
+  `scripts/backends/README.md`). `CR_BACKEND` (default `claude`) or `CR_BACKEND_ADAPTER` (an absolute
+  path on the runner) selects it; `CR_BACKEND_EXEC` names its CLI (`CR_CLAUDE_BIN`, the old name, is
+  still read); its credential comes from `CR_BACKEND_TOKEN` or the variable its manifest names
+  (`CLAUDE_CODE_OAUTH_TOKEN` for `claude`). A model step that exits **64** was refused before the
+  model started (a bad setting, a cap the backend cannot honour, no credential, a CLI that cannot be
+  confined): it spent nothing, so post its notice with `CR_COUNTED=false`.
 - Tunables: `CR_TIMEOUT`, `CR_MAX_BUDGET_USD`, `CR_PROTECTED_PATHS`, `CR_MAX_ROUNDS`,
   `CR_MAX_DIFF_BYTES`, `CR_MAX_DELTA_COMMITS`, `CR_CURL_CONNECT_TIMEOUT`, `CR_CURL_MAX_TIME`,
   `CR_CURL_RETRIES`, `CR_POST_ATTEMPTS`.
