@@ -20,11 +20,12 @@ watcher: the `claude-review` label is the trigger, the runner does the work.
    spend. The repository's review guidance file, if any, is read from the **base** branch (see
    [Configuration layers](#configuration-layers)).
 4. **Model step.** `claude -p` runs in that directory with only the subscription token in its
-   environment (`env -i`) in a locked-down box: Read, Grep and Glob, plus the Task tool for one
-   read-only child agent; no shell, write, web or MCP tools, no skills, plugins, hooks or CLAUDE.md,
+   environment (`env -i`) in a locked-down box: Read and Grep only (plus, if you turn child agents
+   on, the Task tool for one read-only child agent), a short reviewer system prompt in place of the
+   CLI's default one; no shell, write, web or MCP tools, no skills, plugins, hooks or CLAUDE.md,
    no `--bare` (bare mode cannot use the subscription). See [The box](#the-box). It never sees the
-   forge token. The run is bounded by `max-turns`, `model-timeout-seconds` and, if you set it,
-   `max-budget-usd`.
+   forge token. The run is bounded by `max-turns`, `model-timeout-seconds` and `max-budget-usd`
+   (2 USD unless you change it).
 5. **Posts** a validated review pinned to the head SHA, plus an informational `claude-review`
    commit status. The review ends in `<!-- claude-review sha=<head> round=<n> -->`, which the next
    round reads (from the reviewer's own reviews only) to review just the delta. The head is read
@@ -59,8 +60,8 @@ one GitHub App; that is from memory and **unverified** here.) Gate merges on the
 | `model` | `claude-sonnet-5-5` | An alias the CLI accepts (`sonnet`, `opus`, `haiku`, `fable`) or a `claude-*` model id. |
 | `fallback-model` | empty | Up to 3 models, comma separated, tried when the main model is busy or unavailable (`--fallback-model`). |
 | `effort` | empty | `low`, `medium`, `high`, `xhigh` or `max` (`--effort`). Empty: the CLI's default. |
-| `child-agents` | `3` | At most this many `review-part` child agents in parallel on a large change (0..8). `0` removes the Task tool. |
-| `child-agent-model` | `inherit` | Model of the child agents: `inherit` (the main model), an alias or a `claude-*` id. |
+| `child-agents` | `0` | Off by default. Above 0 (at most 8) the model may hand parts of a large change to read-only `review-part` child agents, at most this many in parallel. The prompt states that limit; nothing enforces it (see [Child agents](#child-agents)). `0` removes the Task tool. |
+| `child-agent-model` | `inherit` | Model of the child agents: `inherit` (the main model), an alias or a `claude-*` id. Forced on every child: a call cannot choose another model. |
 | `block-severity` | `blocking` | Lowest finding severity that forces `REQUEST_CHANGES`: `blocking`, `suggestion` or `nit`. |
 | `focus-paths` | empty | Path globs (at most 20) the review should concentrate on. |
 | `ignore-paths` | empty | Path globs (at most 20) the review should not report findings in: generated or vendored code. |
@@ -70,7 +71,7 @@ one GitHub App; that is from memory and **unverified** here.) Gate merges on the
 | `max-rounds` | `3` | Attempts per PR, posted reviews and failed runs that spent alike; later labels are skipped. |
 | `max-diff-bytes` | `300000` | Larger diffs fail before any spend. |
 | `max-turns` | `12` | Turn limit of the model run (1..100); child agents get the smaller of this and 8. |
-| `max-budget-usd` | empty | Spend cap of one model run (`--max-budget-usd`; the CLI can pass it slightly). Empty: none. |
+| `max-budget-usd` | `2` | Spend cap of one model run in USD (`--max-budget-usd`). The CLI can pass it by up to one turn of every agent running in parallel; child agents' spend counts. Empty: no cap. |
 | `model-timeout-seconds` | `900` | Wall-clock limit of the model run; claude is killed past it and the run counts as failed. |
 | `pr-text-withheld` | `false` | `true` when the caller blanks the PR title and description before the model step on purpose (pr-gate does). The prompt then tells the model so, and missing tests or a missing description alone do not turn an approve into a comment. |
 | `protected-paths` | `.github/ .gitea/` | Prefixes (space or comma separated) whose change makes the review a `COMMENT`, never an approval. Empty turns the check off. |
@@ -133,13 +134,28 @@ effect). A good file is 5 to 20 lines, for example ([examples/claude-review.md](
 
 ### Child agents
 
-With `child-agents` above 0 the prompt asks the model to judge the change's size first and, for a
-large or multi-area change, hand parts (named files or hunks) to the `review-part` agent with the Task
-tool, at most that many in parallel, then merge the results into one review: duplicates and
-low-confidence nits dropped, only findings it verified kept. `review-part` is defined by the step
-(`--agents`): Read, Grep and Glob only, no Task (so no nesting), no CLAUDE.md, turns capped at the
-smaller of `max-turns` and 8, model `child-agent-model`. The built-in agent types are switched off,
-so it is the only one Task can start. Child agents' spend counts toward `max-budget-usd`.
+Off by default (`child-agents: 0`). The box holds no checkout, only the diff and a few small files, so
+a child agent can only re-read part of the same diff: it buys parallel attention on a very large
+change and costs the most surface of anything in the box.
+
+With `child-agents` above 0 the prompt asks the model to judge the change's size and complexity first
+and, where appropriate, hand parts (named files or hunks) to the `review-part` agent with the Task
+tool, at most that many in parallel, then aggregate and triage the results into one review:
+duplicates and low-confidence nits dropped, only findings it verified kept. **The parallel limit is
+prompt-only**: the CLI does not enforce it (a turn can start more), so `max-turns` and
+`max-budget-usd` are the real bounds. `review-part` is defined by the step (`--agents`): Read and
+Grep only, no Task (so no nesting), no CLAUDE.md, turns capped at the smaller of `max-turns` and 8.
+The step also sets:
+
+- `CLAUDE_CODE_FORK_SUBAGENT=0` and denies `Task(fork)`: no fork agents (a fork gets the parent's
+  whole tool pool, Task included, and is not bound by `review-part`'s limits).
+- `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` with `CLAUDE_CODE_SUBAGENT_MODEL` set to `child-agent-model`
+  (the main model for `inherit`): the Task tool loses its per-call `model` parameter, so a call (or a
+  diff steering the model) cannot start a child on a costlier model. The agent file names no model.
+- `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1`: children cannot start children.
+
+The built-in agent types are switched off and denied, so `review-part` is the only one Task can
+start. Child agents' spend counts toward `max-budget-usd`.
 
 ## Caller workflow
 
@@ -213,24 +229,27 @@ make sure branch protection counts only the approvals you intend.
 - `claude -p` runs from an empty scratch directory, never a checkout of the PR head: under `-p` a
   repository's own `.claude/settings.json` hooks and `.mcp.json` servers load with no trust prompt.
 - Diff, title, body and earlier findings are untrusted input, fetched from the forge API into files.
-- The model gets `env -i` plus the subscription token and a scratch `HOME`: no forge token, no API
-  keys, no other runner secrets. The token reaches it through stdin and a shell builtin, so it is in no
-  process's argument list.
+- The model gets `env -i` plus the subscription token and a scratch `HOME` and `TMPDIR`: no forge
+  token, no API keys, no other runner secrets. The token reaches it through stdin and a shell builtin,
+  so it is in no process's argument list. The scratch `HOME` (settings, agent file, system prompt)
+  and `TMPDIR` sit in a private directory outside the scratch directory, so the file tools cannot
+  read them, and are removed when the step ends.
 - **File tools.** The scratch `HOME`'s user settings turn on
   `permissions.blockReadsOutsideWorkingDirectories` (Claude Code 2.1.257 or newer; the key is present
-  in the installed 2.1.352 and in the docs), so Read, Grep and Glob refuse paths outside the scratch
-  directory. Bare `Grep` and `Glob` are allowed and cannot be scoped by a rule (a path cannot be
-  matched for them), so on an older CLI that setting does not apply, a warning is logged, and reads
-  outside the scratch directory rest on the deny list alone: `Read(//proc,etc,home,root,var,run,srv,mnt,workspace/**)`,
-  which the docs describe as a best-effort application to Grep and Glob. A deny entry does not cover
-  a scratch directory under those trees, nor a sibling temp directory.
-  `Bash`, `Edit`, `Write`, `NotebookEdit`, the web tools and every MCP tool are denied, and are not
-  in the session at all (see [The box](#the-box)).
-  **What was and was not verified:** `Read` outside the working directory was refused in the Gitea
-  PoC (before the setting existed). That Grep and Glob are refused with this setting is **not yet
-  verified live**: run `CLAUDE_CODE_OAUTH_TOKEN=... bash tests/claude-review/probe-confinement.sh`
-  (a few cents) after any Claude Code upgrade; it plants a canary file in a sibling temp directory and
-  fails if Read, Grep or Glob reach it, with a positive control inside the scratch directory.
+  in the installed 2.1.352 and in the docs), so Read and Grep refuse paths outside the scratch
+  directory. Bare `Grep` is allowed and cannot be scoped by a rule (a path cannot be matched for it),
+  so on an older CLI that setting does not apply, a warning is logged, and reads outside the scratch
+  directory rest on the deny list alone: `Read(//proc,etc,home,root,var,run,srv,mnt,workspace/**)`,
+  which the docs describe as a best-effort application to Grep. A deny entry does not cover a scratch
+  directory under those trees, nor a sibling temp directory.
+  `Glob`, `Bash`, `Edit`, `Write`, `NotebookEdit`, the web tools and every MCP tool are denied, and
+  are not in the session at all (see [The box](#the-box)).
+  **What was and was not verified:** with Claude Code 2.1.351 and a scripted fake model API, the
+  CLI refused Read and Grep of `/etc`, of the scratch `HOME` and of a sibling directory
+  (`tests/claude-review/probe-surface.sh`, below). Against a real model,
+  `CLAUDE_CODE_OAUTH_TOKEN=... bash tests/claude-review/probe-confinement.sh` (a few cents) plants a
+  canary file in a sibling temp directory and fails if Read or Grep reach it, with a positive control
+  inside the scratch directory; run it after any Claude Code upgrade.
 - The review text is the one channel out. The validator rejects `sk-ant-` strings, but a 40-character
   forge token looks like a SHA and cannot be pattern-blocked, so confinement is the real defence.
 - The posting step validates the model's JSON (exact fields, size caps, finding positions must exist in
@@ -264,27 +283,35 @@ What the `claude -p` session can load or do, and the mechanism that sets it. Doc
 
 | Surface | Setting | Effect |
 | --- | --- | --- |
-| Built-in tools | `--tools Read,Grep,Glob,Task` (`Read,Grep,Glob` with `child-agents: 0`) | Only these tools exist in the session; ToolSearch, Skill, Workflow, cron, worktree and messaging tools are gone. |
-| Tool permissions | `--permission-mode dontAsk`, `--allowedTools Read(./**),Grep,Glob,Task`, `--disallowedTools` (system trees, shell, write, web, `mcp__*`, the built-in agent types) | Anything not allowed is refused, never prompted. |
-| Reads | settings `permissions.blockReadsOutsideWorkingDirectories` | Read, Grep and Glob refuse paths outside the scratch directory. |
-| Child agents | `--agents` (one, `review-part`), `CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS=1`, `CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS=1` | Task can start only `review-part`: read-only tools, no Task, bounded turns. |
+| Built-in tools | `--tools Read,Grep` (`Read,Grep,Task` with child agents on) | Only these tools exist in the session (plus StructuredOutput, which returns the `--json-schema` result); Glob, ToolSearch, Skill, Workflow, cron, worktree and messaging tools are gone. |
+| System prompt | `--system-prompt-file` (a short reviewer prompt, written outside the scratch directory) | Replaces the CLI's default system prompt, which is written for an interactive coding assistant. |
+| Tool permissions | `--permission-mode dontAsk`, `--permission-prompts none` (Claude Code 2.1.351 or newer), `--allowedTools Read(./**),Grep` (`,Task`), `--disallowedTools` (system trees, Glob, shell, write, web, `mcp__*`, Task or the built-in and fork agent types) | Anything not allowed is refused, never prompted. |
+| Reads | settings `permissions.blockReadsOutsideWorkingDirectories`; scratch `HOME` and `TMPDIR` outside the scratch directory | Read and Grep refuse paths outside the scratch directory, which holds only the fetched files. |
+| Child agents (off by default) | `--agents` (one, `review-part`), `CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS=1`, `CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS=1`, `CLAUDE_CODE_FORK_SUBAGENT=0`, `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`, `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` | Task can start only `review-part`: Read and Grep, no Task, bounded turns, on the configured model; no forks, no nesting. |
 | MCP | `--strict-mcp-config --mcp-config '{"mcpServers":{}}'`, settings `strictMcpConfig`, `disableClaudeAiConnectors`, `ENABLE_CLAUDEAI_MCP_SERVERS=false` | No MCP server from any file, and no claude.ai connectors tied to the subscription account. |
 | Settings, hooks, CLAUDE.md | `--setting-sources user` with a scratch `HOME`, settings `disableAllHooks`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` | Only the step's own settings file loads; no project settings, hooks or CLAUDE.md, even if the scratch directory held them. |
-| Skills, commands, plugins | `--disable-slash-commands`, settings `disableBundledSkills` and `enabledPlugins` (the built-in plugins off), `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1`, `CLAUDE_CODE_DISABLE_WORKFLOWS=1`, `CLAUDE_CODE_DISABLE_CRON=1` | No skills, slash commands, workflows or plugins. |
+| Skills, commands, plugins | `--disable-slash-commands`, settings `disableBundledSkills` and `enabledPlugins` (the built-in plugins off), `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1`, `CLAUDE_CODE_DISABLE_POLICY_SKILLS=1`, `CLAUDE_CODE_DISABLE_WORKFLOWS=1`, `CLAUDE_CODE_DISABLE_CRON=1` | No skills, slash commands, workflows or plugins. |
 | Memory, persistence | `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, settings `autoMemoryEnabled: false`, `--no-session-persistence`, `CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING=1` | Nothing read from or written to memory; no session transcript or checkpoints on disk. |
-| Traffic | `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_AUTOUPDATER`, `DISABLE_FEEDBACK_COMMAND`, `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` | Only the model requests leave the box. |
+| Traffic | `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_AUTOUPDATER`, `DISABLE_UPDATES`, `DISABLE_FEEDBACK_COMMAND`, `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` | Only the model requests leave the box. |
 | Background work | `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, `ENABLE_TOOL_SEARCH=false` | No background runs, no deferred tool surface. |
 
-`tests/claude-review/probe-surface.sh` checks this against the real CLI for free: it runs the model
-step with a dummy token, stops claude right after its init message (no request completes, nothing is
-spent, no network needed) and fails if the session has any tool beyond Read, Grep, Glob, Task (and
-StructuredOutput, which returns the `--json-schema` result), any MCP server, agent other than
-`review-part`, skill, slash command or plugin, or if planted project config (a hook, an MCP server)
-ran or a session transcript was written. Run it after every Claude Code upgrade. The unit tests
-assert every flag, setting and variable above and fail if the tool list grows past that allowlist.
-On Claude Code 2.1.351 (the pr-gate image) the session before this change had 17 tools (ToolSearch,
-Skill, Workflow, CronCreate, SendMessage, EnterWorktree and others), 5 built-in agent types, 16
-skills, 42 slash commands and 6 built-in plugins; after it, the list above and nothing else.
+`tests/claude-review/probe-surface.sh` checks this against the real CLI for free and offline (it
+needs node and jq). It runs the model step, with and without child agents, against a scripted fake
+model API on 127.0.0.1 and an HTTPS proxy that logs and refuses everything else. The fake model's
+first turn is a batch of hostile tool calls: a fork, a general-purpose agent, a `review-part` call
+with its own `model`, reads of `/etc`, the scratch `HOME` and a sibling directory, Grep over `/etc`,
+Glob and Bash, plus one read inside the scratch directory as a positive control. From the captured
+request bodies and the CLI's own tool results it fails if the tools sent are not exactly Read, Grep
+and StructuredOutput (and Agent with child agents), if the Agent tool offers a `model` parameter or a
+fork type, if the first request is over its size ceiling or carries the CLI's default system prompt,
+if planted project config text appears in any request, if any hostile call is not refused or a child
+runs on another model or with other tools, if anything connects besides the model API, if a planted
+hook or MCP server ran or a transcript was written, or if `/etc/claude-code` (managed settings, which
+load whatever `--setting-sources` says) exists. Run it after every Claude Code upgrade and on each new
+runner image. The unit tests assert every flag, setting and variable above and fail if the tool list
+grows past the allowlist. Measured with Claude Code 2.1.351: the first request is 9.3 KB (14 KB with
+child agents); v0.11.0 sent 19.6 KB and v0.10.0 about 64 KB, with 17 tools, 5 built-in agent types,
+16 skills, 42 slash commands and 6 built-in plugins in the session.
 
 ## Billing
 
@@ -372,11 +399,14 @@ the round cap.
   `parents` field of the commits list that the merge-commit skip reads (assumed from the usual
   API shape, never checked live on either forge).
 - A live review that uses the `review-part` child agent under these restrictions: the surface probe
-  shows Task and `review-part` are present and nothing else, but no paid run has exercised a Task call.
+  drives Task calls through the real CLI against a fake model (children start on the configured model
+  with Read and Grep only; forks and other agent types are refused), but no paid run has.
+- `--system-prompt-file` with a real subscription token: the request the CLI builds is checked
+  offline (above); that the API accepts a replaced system prompt on a subscription token is not.
 - Repository guidance through the real forge APIs (GitHub `contents` with the raw media type, Gitea
   `raw?ref=`): unit-tested against a stub only.
-- Grep and Glob confinement with `blockReadsOutsideWorkingDirectories` (the probe above), and the
-  setting's behaviour on a CLI older than 2.1.257.
+- Grep confinement with `blockReadsOutsideWorkingDirectories` against a real model (the live
+  confinement probe above), and the setting's behaviour on a CLI older than 2.1.257.
 - Multi-commit deltas (unit-tested with a stub, never run live), and the failure paths live: the
   failure-notice step (`if: failure()` and `steps.<id>.outcome` on Gitea Actions), a failed POST, a
   timeout.
