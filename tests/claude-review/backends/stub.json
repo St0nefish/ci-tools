@@ -1,0 +1,10 @@
+{
+  "name": "stub",
+  "contract": 1,
+  "token_env": "STUB_TOKEN",
+  "model_pattern": "^stub-[a-z0-9]{1,20}$",
+  "default_model": "stub-one",
+  "supports": {"children": false, "budget_usd": false, "effort": false, "fallback_models": 0, "json_schema": "extract"},
+  "enforces": ["fs_read_workdir", "no_exec", "no_write", "no_web", "no_mcp", "no_persistence", "no_user_config", "no_telemetry"],
+  "delegation_hint": ""
+}
