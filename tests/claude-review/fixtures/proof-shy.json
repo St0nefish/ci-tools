@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "verdict": "approve",
+  "coverage": "full",
+  "summary": "leak sk-­ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA ghp_­AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "security": {
+    "status": "clear",
+    "notes": ""
+  },
+  "quality_notes": "",
+  "gaps": [],
+  "findings": []
+}

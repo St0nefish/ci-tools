@@ -302,10 +302,14 @@ make sure branch protection counts only the approvals you intend.
   regex per line). A 40-character forge token looks like a SHA and cannot be pattern-blocked, so
   confinement is the real defence.
 - The posting step validates the model's JSON (exact fields, finding positions must exist in the
-  diff) and the model never holds a token. Model text is made inert before it is posted: control,
-  zero-width and bidirectional characters stripped; a line that starts with `#`, `>`, `---` or `===`
-  escaped, so it cannot forge a heading, a quote or the verdict line; an unbalanced code fence closed
-  per field, so it cannot swallow the sections after it; `@mentions`, raw HTML and HTML comments (so
+  diff) and the model never holds a token. Model text is made inert before it is posted: control and
+  format characters stripped (zero-width, soft hyphen, bidirectional, tag characters, fillers,
+  variation selectors), before the credential check and the redaction; a line that starts with `#`
+  or `>`, a line of only `=` or `-` (a setext underline) and a thematic break escaped, so it cannot
+  forge a heading, a quote or the verdict line; every fence-like line (```` ``` ```` or `~~~`, any
+  length or indentation) escaped, so model text has no code blocks and cannot swallow the sections
+  after it; the body is cut to 60000 characters from the end of the model text, keeping the footer;
+  `@mentions`, raw HTML and HTML comments (so
   model text cannot forge the re-review marker or render markup), Markdown images (`![`), inline
   links and images (`](`) and reference definitions defused, so nothing in the review can make a
   reader's browser fetch a URL. Bare URLs stay as text and may be auto-linked by the forge (a link,

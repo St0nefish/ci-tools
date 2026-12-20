@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "verdict": "approve",
+  "coverage": "full",
+  "summary": "ok\n    ```\nindented code, not a fence",
+  "security": {
+    "status": "clear",
+    "notes": ""
+  },
+  "quality_notes": "",
+  "gaps": [],
+  "findings": []
+}

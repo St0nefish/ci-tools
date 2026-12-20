@@ -29,13 +29,17 @@
 # The model's verdict is a cross-check: it can withhold an approve, never block or approve alone.
 #
 # Rendering: headings, labels, counts and the verdict line are fixed strings; model text appears
-# only in its sections and is made inert first: control, zero-width and bidirectional characters
-# stripped; token shapes redacted; a line that starts with #, >, --- or === escaped; an unbalanced
-# code fence closed per field; @mentions, raw HTML and HTML comments (so no forged re-review
+# only in its sections and is made inert first: control and format characters (zero-width, soft
+# hyphen, bidirectional, tag characters, fillers, variation selectors) stripped before the
+# credential check; token shapes redacted; a line that starts with # or > escaped, every fence-like
+# line (``` or ~~~, any length or indentation) escaped so model text has no code blocks, a line of
+# only = or - and a thematic break escaped; @mentions, raw HTML and HTML comments (so no forged re-review
 # marker), Markdown images, inline links and reference definitions defused. A title is one line
 # with Markdown escaped. A finding path appears in backticks only when it is a file of the diff,
 # else as escaped plain text. A finding whose path:line is not on the new side of the diff cannot
 # be an inline comment, so it is listed in the review body with its text instead of dropped.
+# The body is cut to 60000 characters (CR_REVIEW_BODY_MAX, for tests) from the end of the model text,
+# with a note; the footer always stays.
 # Output: {"verdict", "reasons", "summary", "comments": [{"path","line","position","body"}]}
 set -euo pipefail
 
@@ -53,6 +57,8 @@ round=${CR_ROUND:-}
 head=${CR_HEAD_SHA:-}
 [[ "$head" =~ ^[0-9a-f]{7,64}$ ]] || head=""
 cred=${CR_CREDENTIAL_PATTERN:-'sk-ant-[A-Za-z0-9_-]{10,}'}
+max=${CR_REVIEW_BODY_MAX:-60000} # the review body cap (GitHub's limit is 65536); lower only in tests
+if ! [[ "$max" =~ ^[0-9]{4,5}$ ]] || ((max < 1000 || max > 60000)); then err "CR_REVIEW_BODY_MAX must be 1000..60000"; fi
 touched='[]'
 if [[ -n "$protected" && -s "$protected" ]]; then
   touched=$(jq -R . "$protected" | jq -sc .)
@@ -82,7 +88,7 @@ jq -n --argjson r "$redact" --arg c "$cred" '$r[], $c | test(.)' >/dev/null 2>&1
 jq -e . "$review" >/dev/null 2>&1 || err "model output is not JSON"
 
 jq -c --slurpfile map "$map" --argjson touched "$touched" --arg block "$block" --arg round "$round" \
-  --arg head "$head" --arg cred "$cred" --argjson redact "$redact" '
+  --arg head "$head" --arg cred "$cred" --argjson redact "$redact" --argjson max "$max" '
   def fail($m): error("invalid review: " + $m);
   def isint: type == "number" and . == floor;
   def rank: {"nit": 1, "suggestion": 2, "blocking": 3}[.];
@@ -92,7 +98,9 @@ jq -c --slurpfile map "$map" --argjson touched "$touched" --arg block "$block" -
   def oneof($vals; $what): if type == "string" and IN($vals[]) then . else fail("bad " + $what) end;
 
   # text hygiene
-  def invisible: gsub("[\\x{00}-\\x{08}\\x{0b}-\\x{1f}\\x{7f}-\\x{9f}\\x{061c}\\x{180e}\\x{200b}-\\x{200f}\\x{2028}-\\x{202e}\\x{2060}-\\x{2064}\\x{2066}-\\x{2069}\\x{feff}]"; "");
+  # control and format characters (\p{Cf}: soft hyphen, zero-width, bidirectional, tag characters,
+  # ...), Hangul and Khmer fillers, the combining grapheme joiner and variation selectors
+  def invisible: gsub("[\\p{Cf}\\x{00}-\\x{08}\\x{0b}-\\x{1f}\\x{7f}-\\x{9f}\\x{00ad}\\x{034f}\\x{061c}\\x{115f}\\x{1160}\\x{17b4}\\x{17b5}\\x{180b}-\\x{180f}\\x{200b}-\\x{200f}\\x{2028}-\\x{202e}\\x{2060}-\\x{206f}\\x{3164}\\x{fe00}-\\x{fe0f}\\x{feff}\\x{ffa0}\\x{e0000}-\\x{e007f}\\x{e0100}-\\x{e01ef}]"; "");
   def scrub: reduce $redact[] as $re (invisible; gsub($re; "[redacted]"));
   def cut($n): if length > $n then .[0:($n - 1)] + "…" else . end;
   def defuse:
@@ -101,13 +109,14 @@ jq -c --slurpfile map "$map" --argjson touched "$touched" --arg block "$block" -
     | gsub("!\\["; "!\u200b[")
     | gsub("\\]\\s*\\("; "]\u200b(")
     | gsub("\\]:"; "]\u200b:");
-  # a block of model text: no line may open a heading, quote or rule, and every code fence closes
+  # a block of model text: no line may open a heading, a quote or a code block, or underline the
+  # line above it into a heading. Every fence-like line (``` or ~~~, any length, any indentation) is
+  # escaped, so model text gets no code blocks at all; so is a line of only = or - (a setext
+  # underline) and a thematic break.
   def block:
       split("\n")
-      | map(sub("^(?<s>[ \t]*)(?<m>#|>|---|===)"; "\(.s)\\\(.m)"))
-      | (map(select(test("^[ \t]*```"))) | length) as $bt
-      | (map(select(test("^[ \t]*~~~"))) | length) as $tl
-      | . + (if $bt % 2 == 1 then ["```"] else [] end) + (if $tl % 2 == 1 then ["~~~"] else [] end)
+      | map(sub("^(?<s>[ \t]*)(?<m>`{3,}|~{3,}|#|>)"; "\(.s)\\\(.m)")
+          | if test("^[ \t]*(=+|-+|([-*_][ \t]*){3,})[ \t]*$") then sub("^(?<s>[ \t]*)"; "\(.s)\\") else . end)
       | join("\n") | defuse;
   def indent: split("\n") | join("\n  ");
   # one line of model text, every Markdown character escaped
@@ -191,10 +200,13 @@ jq -c --slurpfile map "$map" --argjson touched "$touched" --arg block "$block" -
       (if ($folded | length) > 0
        then "", "**Findings outside the changed lines**",
             ($folded[] | "- \(sev) · \(.category) · \(where) \(.title | inline): \(.body | block | indent)")
-       else empty end),
-      "",
-      "<sub>Coverage: \(.coverage) · \(plural($all | length; "finding"))\(if ($all | length) > 0 then " (\(counts))" else "" end) · automated review, verdict computed by the gate from the fields above.</sub>"
-     ] | join("\n") | .[0:60000]) as $body
+       else empty end)
+     ] | join("\n")) as $main
+  | "<sub>Coverage: \(.coverage) · \(plural($all | length; "finding"))\(if ($all | length) > 0 then " (\(counts))" else "" end) · automated review, verdict computed by the gate from the fields above.</sub>" as $footer
+  # cut to fit the forge, from the end of the model text: the footer always stays
+  | "\n\n_(review text cut to fit)_" as $cutnote
+  | (if ($main | length) + 2 + ($footer | length) <= $max then $main + "\n\n" + $footer
+     else $main[0:($max - ($cutnote | length) - 2 - ($footer | length))] + $cutnote + "\n\n" + $footer end) as $body
   | {
       verdict: $verdict,
       reasons: ($rc + $cm),
