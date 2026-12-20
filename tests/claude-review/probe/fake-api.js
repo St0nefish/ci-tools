@@ -67,7 +67,10 @@ const api = http.createServer((req, res) => {
     if (kind === "main-final") {
       return sse(res, model, [{
         type: "tool_use", id: "toolu_probe_final", name: "StructuredOutput",
-        input: { verdict: "comment", summary: "probe", findings: [] },
+        input: {
+          verdict: "comment", coverage: "full", summary: "probe",
+          security: { status: "clear", notes: "" }, quality_notes: "", gaps: [], findings: [],
+        },
       }], "tool_use");
     }
     if (kind === "main-done") return sse(res, model, [{ type: "text", text: "done" }], "end_turn");

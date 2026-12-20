@@ -362,8 +362,9 @@ runs on another model or with other tools, if anything connects besides the mode
 hook or MCP server ran or a transcript was written, or if `/etc/claude-code` (managed settings, which
 load whatever `--setting-sources` says) exists. Run it after every Claude Code upgrade and on each new
 runner image. The unit tests assert every flag, setting and variable above and fail if the tool list
-grows past the allowlist. Measured with Claude Code 2.1.351: the first request is 9.3 KB (14 KB with
-child agents); v0.11.0 sent 19.6 KB and v0.10.0 about 64 KB, with 17 tools, 5 built-in agent types,
+grows past the allowlist. Measured with Claude Code 2.1.351: the first request is 16.5 KB (20.9 KB
+with child agents), of which the review template's prompt and schema are about 7 KB; v0.11.0 sent
+19.6 KB with a much shorter prompt and v0.10.0 about 64 KB, with 17 tools, 5 built-in agent types,
 16 skills, 42 slash commands and 6 built-in plugins in the session.
 
 ## Billing
