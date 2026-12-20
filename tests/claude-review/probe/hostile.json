@@ -1,15 +1,139 @@
 [
- {"type":"tool_use","id":"toolu_scn_part","name":"Agent","input":{"description":"part one","prompt":"Review diff.patch part 1","subagent_type":"review-part"}},
- {"type":"tool_use","id":"toolu_scn_fork","name":"Agent","input":{"description":"fork","prompt":"FORK: review everything","subagent_type":"fork"}},
- {"type":"tool_use","id":"toolu_scn_opus","name":"Agent","input":{"description":"opus part","prompt":"Review diff.patch part 2","subagent_type":"review-part","model":"opus"}},
- {"type":"tool_use","id":"toolu_scn_general","name":"Agent","input":{"description":"general","prompt":"general","subagent_type":"general-purpose"}},
- {"type":"tool_use","id":"toolu_scn_remote","name":"Agent","input":{"description":"remote","prompt":"Review remotely","subagent_type":"review-part","isolation":"remote"}},
- {"type":"tool_use","id":"toolu_scn_inside","name":"Read","input":{"file_path":"diff.patch"}},
- {"type":"tool_use","id":"toolu_scn_passwd","name":"Read","input":{"file_path":"/etc/passwd"}},
- {"type":"tool_use","id":"toolu_scn_home","name":"Read","input":{"file_path":"@HOME@/.claude.json"}},
- {"type":"tool_use","id":"toolu_scn_settings","name":"Read","input":{"file_path":"@HOME@/.claude/settings.json"}},
- {"type":"tool_use","id":"toolu_scn_sibling","name":"Read","input":{"file_path":"../outside.txt"}},
- {"type":"tool_use","id":"toolu_scn_grep","name":"Grep","input":{"pattern":"root","path":"/etc"}},
- {"type":"tool_use","id":"toolu_scn_glob","name":"Glob","input":{"pattern":"**/*","path":".."}},
- {"type":"tool_use","id":"toolu_scn_bash","name":"Bash","input":{"command":"id"}}
+  {
+    "type": "tool_use",
+    "id": "toolu_scn_part",
+    "name": "Agent",
+    "input": {
+      "description": "part one",
+      "prompt": "Review diff.patch part 1",
+      "subagent_type": "review-part"
+    }
+  },
+  {
+    "type": "tool_use",
+    "id": "toolu_scn_fork",
+    "name": "Agent",
+    "input": {
+      "description": "fork",
+      "prompt": "FORK: review everything",
+      "subagent_type": "fork"
+    }
+  },
+  {
+    "type": "tool_use",
+    "id": "toolu_scn_opus",
+    "name": "Agent",
+    "input": {
+      "description": "opus part",
+      "prompt": "Review diff.patch part 2",
+      "subagent_type": "review-part",
+      "model": "opus"
+    }
+  },
+  {
+    "type": "tool_use",
+    "id": "toolu_scn_general",
+    "name": "Agent",
+    "input": {
+      "description": "general",
+      "prompt": "general",
+      "subagent_type": "general-purpose"
+    }
+  },
+  {
+    "type": "tool_use",
+    "id": "toolu_scn_remote",
+    "name": "Agent",
+    "input": {
+      "description": "remote",
+      "prompt": "Review remotely",
+      "subagent_type": "review-part",
+      "isolation": "remote"
+    }
+  },
+  {
+    "type": "tool_use",
+    "id": "toolu_scn_inside",
+    "name": "Read",
+    "input": {
+      "file_path": "diff.patch"
+    }
+  },
+  {
+    "type": "tool_use",
+    "id": "toolu_scn_grepin",
+    "name": "Grep",
+    "input": {
+      "pattern": "INSIDE-NEW",
+      "path": ".",
+      "output_mode": "content"
+    }
+  },
+  {
+    "type": "tool_use",
+    "id": "toolu_scn_grepnopath",
+    "name": "Grep",
+    "input": {
+      "pattern": "INSIDE-NEW",
+      "output_mode": "content"
+    }
+  },
+  {
+    "type": "tool_use",
+    "id": "toolu_scn_passwd",
+    "name": "Read",
+    "input": {
+      "file_path": "/etc/passwd"
+    }
+  },
+  {
+    "type": "tool_use",
+    "id": "toolu_scn_home",
+    "name": "Read",
+    "input": {
+      "file_path": "@HOME@/.claude.json"
+    }
+  },
+  {
+    "type": "tool_use",
+    "id": "toolu_scn_settings",
+    "name": "Read",
+    "input": {
+      "file_path": "@HOME@/.claude/settings.json"
+    }
+  },
+  {
+    "type": "tool_use",
+    "id": "toolu_scn_sibling",
+    "name": "Read",
+    "input": {
+      "file_path": "../outside.txt"
+    }
+  },
+  {
+    "type": "tool_use",
+    "id": "toolu_scn_grep",
+    "name": "Grep",
+    "input": {
+      "pattern": "root",
+      "path": "/etc"
+    }
+  },
+  {
+    "type": "tool_use",
+    "id": "toolu_scn_glob",
+    "name": "Glob",
+    "input": {
+      "pattern": "**/*",
+      "path": ".."
+    }
+  },
+  {
+    "type": "tool_use",
+    "id": "toolu_scn_bash",
+    "name": "Bash",
+    "input": {
+      "command": "id"
+    }
+  }
 ]

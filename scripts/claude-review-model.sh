@@ -18,9 +18,9 @@
 # outside CR_DIR, so the model cannot read them, and are removed when the step ends.
 # --setting-sources user reads only the scratch HOME's settings, which turn on
 # permissions.blockReadsOutsideWorkingDirectories so Read and Grep refuse paths outside the
-# scratch dir. That setting needs Claude Code 2.1.257 or newer; on an older CLI (or one whose
-# version cannot be read) the run continues on the deny list alone, which the docs call best effort
-# for Grep, and a warning is logged. --permission-prompts none is passed to 2.1.351 or newer only
+# scratch dir; the allow rules are scoped to it too (Read(./**), Grep(./**)) and the system trees
+# are denied for both. That setting needs Claude Code 2.1.257 or newer: an older CLI, or one whose
+# version cannot be read, is refused before it runs. --permission-prompts none is passed to 2.1.351 or newer only
 # (the version it was checked on; an older CLI would refuse an unknown flag).
 #
 # Every setting is validated before anything runs; a bad value fails the step before any spend.
@@ -128,11 +128,9 @@ mkdir -p "$home/.claude" "$box/tmp"
 min_version=2.1.257
 version=$(env -i PATH="$PATH" HOME="$home" "$claude" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)
 at_least() { [[ -n "$version" && "$(printf '%s\n%s\n' "$1" "$version" | sort -V | head -n1)" == "$1" ]]; }
-if at_least "$min_version"; then
-  echo "claude ${version}: blockReadsOutsideWorkingDirectories supported"
-else
-  echo "::warning::claude-review: Claude Code ${version:-of unknown version} is older than ${min_version}; permissions.blockReadsOutsideWorkingDirectories may not apply, so reads outside the scratch directory rest on the deny list alone (best effort for Grep)" >&2
-fi
+at_least "$min_version" ||
+  fail "Claude Code ${version:-of unknown version} cannot confine reads to the scratch directory (permissions.blockReadsOutsideWorkingDirectories needs ${min_version} or newer); refusing to run"
+echo "claude ${version}: blockReadsOutsideWorkingDirectories supported"
 jq -n '{permissions: {blockReadsOutsideWorkingDirectories: true},
   disableAllHooks: true, disableClaudeAiConnectors: true, strictMcpConfig: true,
   autoMemoryEnabled: false, disableBundledSkills: true, cleanupPeriodDays: 1,
@@ -142,8 +140,13 @@ jq -n '{permissions: {blockReadsOutsideWorkingDirectories: true},
 
 # Read and Grep only: the directory holds a handful of files the prompt names, so Glob adds nothing.
 tools="Read,Grep"
-allowed="Read(./**),Grep"
-denied="Read(//proc/**),Read(//etc/**),Read(//home/**),Read(//root/**),Read(//var/**),Read(//run/**),Read(//srv/**),Read(//mnt/**),Read(//workspace/**),Glob,Bash,Edit,Write,WebFetch,WebSearch,NotebookEdit,mcp__*"
+# Both scoped to the working directory, and the system trees denied for both (as pr-gate's wrapper
+# does): with dontAsk, a Grep whose path no rule allows is refused.
+allowed="Read(./**),Grep(./**)"
+denied=""
+for t in proc etc home root var run srv mnt workspace; do denied+="Read(//$t/**),"; done
+for t in proc etc home root var run srv mnt workspace; do denied+="Grep(//$t/**),"; done
+denied+="Glob,Bash,Edit,Write,WebFetch,WebSearch,NotebookEdit,mcp__*"
 subagent_env=()
 if ((children > 0)); then
   tools+=",Task"
