@@ -1,19 +1,16 @@
 #!/usr/bin/env bash
-# Fails when the runner carries an API credential. `claude -p` prefers these to the
-# subscription token, so the job would silently bill the API instead.
+# Runs the selected backend's runner check (its manifest's `envcheck`, a script beside the adapter),
+# e.g. one that fails when an API credential on the runner would make the CLI bill something other
+# than the account the operator chose. A backend without one passes. Selection as in the model step
+# (cr_backend: CR_BACKEND_ADAPTER, CR_BACKEND or the default backend).
 set -euo pipefail
-bad=()
-for v in ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL CLAUDE_CODE_USE_BEDROCK \
-  CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY; do
-  [[ -z "${!v:-}" ]] || bad+=("$v")
-done
-for f in /etc/claude-code/managed-settings.json "${HOME:-/nonexistent}/.claude/settings.json" "${HOME:-/nonexistent}/.claude/settings.local.json"; do
-  if [[ -f "$f" ]] && jq -e '.apiKeyHelper // .env.ANTHROPIC_API_KEY // .env.ANTHROPIC_AUTH_TOKEN' "$f" >/dev/null 2>&1; then
-    bad+=("apiKeyHelper/API key in $f")
-  fi
-done
-if ((${#bad[@]})); then
-  echo "::error::claude-review: API credentials present on the runner (${bad[*]}); claude -p would bill the API instead of the subscription" >&2
-  exit 1
+# shellcheck source=scripts/claude-review-lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/claude-review-lib.sh"
+cr_backend || { echo "::error::claude-review: ${cr_backend_error}" >&2; exit 1; }
+check=$(jq -r '.envcheck // ""' "$cr_manifest")
+if [[ -z "$check" ]]; then
+  echo "backend ${cr_backend_name}: no runner check"
+  exit 0
 fi
-echo "no API credentials in the runner environment"
+[[ "$check" =~ ^[A-Za-z0-9._-]+\.sh$ ]] || { echo "::error::claude-review: backend ${cr_backend_name}: bad envcheck name" >&2; exit 1; }
+exec bash "$(dirname "$cr_adapter")/$check"

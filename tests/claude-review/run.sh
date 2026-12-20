@@ -312,6 +312,7 @@ rv "...split by a zero-width character" bad "$(rev '.summary = "sk-ant-\u200boat
 no "validate: a custom credential pattern rejects its shape" out_of "$(rev '.summary = "tok xyz-123456"')" 'CR_CREDENTIAL_PATTERN=xyz-[0-9]{6}'
 ok "validate: ...and is the only hard reject then" out_of "$(rev '.summary = "tok xyz-12345"')" 'CR_CREDENTIAL_PATTERN=xyz-[0-9]{6}'
 no "validate: a credential pattern that is not a regex fails" out_of "$(rev)" 'CR_CREDENTIAL_PATTERN=('
+no "validate: an empty credential pattern keeps the backend's (sk-ant-) pattern" out_of "$(rev '.summary = "key sk-ant-oat01-abcdefghijklmnop"')" 'CR_CREDENTIAL_PATTERN='
 TOKENS=("ghp_$(x 36 a)" "github_pat_$(x 40 B)" "glpat-$(x 20 c)" "AKIA$(x 16 D)" "xoxb-$(x 20 1)" "sk-proj-$(x 30 e)" "AIza$(x 35 f)" "npm_$(x 36 g)" "eyJ$(x 12 h).eyJ$(x 12 i).$(x 12 j)" '-----BEGIN OPENSSH PRIVATE KEY-----')
 for t in "${TOKENS[@]}"; do
   tj=$(jq -Rn --arg t "$t" '$t')
@@ -1415,11 +1416,149 @@ ok "history: the record comes before the binding rules" bash -c 'a=$(grep -n -m1
 ok "history: a history file over 8 KiB is refused before spend" refused CR_HISTORY_FILE="$tmp/big-guidance.md"
 ok "history: a missing history file is refused before spend" refused CR_HISTORY_FILE=/nonexistent/h.md
 
+# ---------------------------------------------------------------- golden runs (the backend split changes nothing)
+# What the claude CLI gets, pinned: argv, environment, the scratch HOME's settings, the agent file and
+# the system prompt, with the paths of the private scratch files (different on every run) replaced by
+# <box-file> and the per-run variables (PATH, HOME, TMPDIR, PWD, OLDPWD, SHLVL, _) left out. Written by
+# CR_GOLDEN_WRITE=1 bash tests/claude-review/run.sh; change a fixture only with the box on purpose.
+golden() { # golden <name> [VAR=value...]: the run matches fixtures/golden-<name>.json
+  local name=$1 f=$T/fixtures/golden-$1.json
+  shift
+  box "$@" || return 1
+  jq -n --slurpfile a "$bd/argv.json" --rawfile e "$bd/env.txt" --rawfile sys "$bd/seen-system.txt" \
+    --slurpfile set "$bd/seen-home/.claude/settings.json" \
+    --slurpfile ag <(cat "$bd/seen-agents.json" 2>/dev/null || echo null) '
+    ($a[0]) as $v
+    | {argv: [range($v | length) as $i
+          | if $i > 0 and ($v[$i - 1] == "--system-prompt-file" or $v[$i - 1] == "--agents") then "<box-file>" else $v[$i] end],
+       env: ($e | split("\n") | map(select(length > 0 and (test("^(PATH|HOME|TMPDIR|PWD|OLDPWD|SHLVL|_)=") | not))) | sort),
+       settings: $set[0], agents: $ag[0], system: $sys}' >"$bd/golden.json" || return 1
+  if [[ -n "${CR_GOLDEN_WRITE:-}" ]]; then cp "$bd/golden.json" "$f"; fi
+  cmp "$f" "$bd/golden.json" || diff <(jq . "$f") <(jq . "$bd/golden.json") | head -20
+}
+ok "golden: the default run" golden default
+ok "golden: child agents" golden children CR_CHILD_AGENTS=3
+ok "golden: every setting" golden settings CR_MODEL=opus CR_FALLBACK_MODEL=sonnet,haiku CR_EFFORT=high CR_MAX_TURNS=20 \
+  CR_CHILD_AGENTS=2 CR_CHILD_AGENT_MODEL=claude-haiku-5-5 CR_MAX_BUDGET_USD=2.50 CR_BLOCK_SEVERITY=suggestion \
+  CR_FOCUS_PATHS='src/** lib/*.sh' CR_IGNORE_PATHS=vendor/** CR_PR_TEXT_WITHHELD=true
+box_bin=$tmp/argv-claude-older ok "golden: a CLI older than 2.1.351" golden older
+
+# ---------------------------------------------------------------- a second backend, with no core change
+# tests/claude-review/backends/stub.{sh,json}: selected through CR_BACKEND_ADAPTER only.
+SB=$T/backends/stub.sh
+stub() { # stub [VAR=value...]: the model step with the stub backend in a fresh dir; sets $sd
+  sd=$(mktemp -d -p "$tmp" stub.XXXXXX)
+  [[ -z "${stub_mode:-}" ]] || echo "$stub_mode" >"$sd/stub-mode"
+  [[ -z "${stub_out:-}" ]] || printf '%s' "$stub_out" >"$sd/stub-output.json"
+  env CR_DIR="$sd" CR_BACKEND_ADAPTER="$SB" STUB_TOKEN=stub-secret CR_TOKEN=forge-secret CR_MAX_BUDGET_USD= \
+    GITHUB_OUTPUT="$sd/step-out" "$@" \
+    bash "$S/claude-review-model.sh" >"$sd/log" 2>&1
+}
+stub_rc() { # stub_rc <want> [VAR=value...]: the step exits with <want>
+  local want=$1 rc=0
+  shift
+  stub "$@" || rc=$?
+  [[ $rc -eq $want ]] || { echo "exit $rc, want $want"; cat "$sd/log"; return 1; }
+}
+not_started() { [[ ! -e "$sd/stub-seen" ]]; }
+ok "backend: the stub backend runs" stub
+ok "backend: its result becomes review.json, with schema_version 2" jqt '.schema_version == 2 and .verdict == "approve"' "$sd/review.json"
+ok "backend: the usage line is logged" has '^model run: cost_usd=0 turns=1$' "$sd/log"
+ok "backend: refused tool calls are logged" has '^permission denied: read /etc/passwd$' "$sd/log"
+ok "backend: the adapter runs in the scratch dir with the request as its only argument" bash -c '[[ "$(cat "$1/stub-seen/argv.txt")" == /* && $(wc -l <"$1/stub-seen/argv.txt") -eq 1 ]]' _ "$sd"
+ok "backend: the request file is outside the scratch dir" bash -c '[[ "$(cat "$1/stub-seen/argv.txt")" != "$1"/* ]]' _ "$sd"
+ok "backend: the credential arrives on stdin" has '^token=stub-secret$' "$sd/stub-seen/stdin.txt"
+ok "backend: ...and not in the adapter's environment" lacks stub-secret "$sd/stub-seen/env.txt"
+ok "backend: the adapter never sees the forge token" lacks forge-secret "$sd/stub-seen/env.txt"
+ok "backend: its environment is PATH, HOME and TMPDIR only" bash -c '! cut -d= -f1 "$1" | grep -vxE "PATH|HOME|TMPDIR|PWD|OLDPWD|SHLVL|_"' _ "$sd/stub-seen/env.txt"
+ok "backend: HOME and TMPDIR are outside the scratch dir" bash -c 'for v in HOME TMPDIR; do p=$(sed -n "s/^$v=//p" "$1/stub-seen/env.txt"); [[ -n "$p" && "$p" != "$1"* ]] || exit 1; done' _ "$sd"
+R=$sd/stub-seen/request.json
+ok "backend: request contract 1" jqt '.contract == 1' "$R"
+ok "backend: request names the scratch dir as workdir" bash -c 'jq -e --arg d "$2" ".workdir == \$d" "$1" >/dev/null' _ "$R" "$sd"
+ok "backend: the manifest's default model" jqt '.model == "stub-one"' "$R"
+ok "backend: unsupported caps are null or empty" jqt '.budget_usd == null and .effort == null and .fallback_models == []' "$R"
+ok "backend: no children" jqt '.children.max == 0' "$R"
+ok "backend: read-only tools, read scope the workdir" jqt '.capabilities == {"tools": ["read", "grep"], "read_scope": "workdir"}' "$R"
+ok "backend: the schema file is the review schema" bash -c 'source "$2"; [[ "$(jq -c . "$1")" == "$(jq -c . <<<"$REVIEW_SCHEMA")" ]]' _ "$sd/stub-seen/schema.json" "$S/claude-review-prompt.sh"
+ok "backend: the timeout and turn caps are in the request" jqt '.timeout_s == 900 and .max_turns == 12' "$R"
+ok "backend: the prompt is the neutral base prompt" cmp "$T/fixtures/prompt-default.txt" "$sd/stub-seen/prompt.txt"
+ok "backend: the scratch request dir is removed after the run" bash -c '[[ ! -e "$(dirname "$(cat "$1/stub-seen/argv.txt")")" ]]' _ "$sd"
+# the same model output through the claude adapter and the stub gives the same review.json
+same_out='{"verdict":"request_changes","coverage":"full","summary":"s","security":{"status":"clear","notes":""},"quality_notes":"","gaps":[],"findings":[{"path":"src/app.sh","line":3,"severity":"blocking","category":"correctness","title":"t","body":"b"}]}'
+printf '#!/usr/bin/env bash\n[[ "${1:-}" == --version ]] && { echo "2.1.352 (Claude Code)"; exit 0; }\njq -nc --argjson o %q %s\n' "$same_out" "'{structured_output: \$o, total_cost_usd: 0, num_turns: 1}'" >"$tmp/same-claude"
+chmod +x "$tmp/same-claude"
+stub_out=$same_out stub
+cd_same=$(mktemp -d -p "$tmp" same.XXXXXX)
+ok "backend: the claude adapter runs the same output" env CR_DIR="$cd_same" CR_CLAUDE_BIN="$tmp/same-claude" CLAUDE_CODE_OAUTH_TOKEN=t bash "$S/claude-review-model.sh"
+ok "backend: ...and both write the same review.json" cmp "$cd_same/review.json" "$sd/review.json"
+# exit codes: 64 refused before spend (uncounted), anything else after the start counted
+stub_mode=refuse ok "backend: an adapter refusal (64) is exit 64" stub_rc 64
+ok "backend: ...and says refused=true" has '^refused=true$' "$sd/step-out"
+stub_mode=fail ok "backend: an adapter failure after the start is exit 1" stub_rc 1
+ok "backend: ...and not refused" bash -c '! grep -q refused=true "$1" 2>/dev/null' _ "$sd/step-out"
+stub_mode='timeout' ok "backend: an adapter timeout is exit 124" stub_rc 124
+ok "backend: ...named in the log" has 'timed out' "$sd/log"
+stub_mode=badjson ok "backend: a result that is not JSON fails (counted)" stub_rc 1
+ok "backend: ...and writes no review.json" test ! -e "$sd/review.json"
+stub_mode=none ok "backend: no result at all fails (counted)" stub_rc 1
+stub_out='[1,2]' ok "backend: a result that is not an object fails" stub_rc 1
+stub_out='{"schema_version":2,"verdict":"approve"}' ok "backend: a result that sets schema_version fails" stub_rc 1
+# caps the backend cannot honour: refused before it starts (64), never dropped silently
+ok "backend: a budget the backend cannot enforce is refused" stub_rc 64 CR_MAX_BUDGET_USD=1
+ok "backend: ...before the adapter starts" not_started
+ok "backend: an effort the backend does not support is refused" stub_rc 64 CR_EFFORT=high
+ok "backend: fallback models past the backend's limit are refused" stub_rc 64 CR_FALLBACK_MODEL=stub-two
+ok "backend: a model outside the manifest's pattern is refused" stub_rc 64 CR_MODEL=sonnet
+ok "backend: ...a model inside it runs" stub_rc 0 CR_MODEL=stub-two
+ok "backend: ...and reaches the request" jqt '.model == "stub-two"' "$sd/stub-seen/request.json"
+ok "backend: a missing credential is refused" stub_rc 64 STUB_TOKEN=
+ok "backend: ...before the adapter starts" not_started
+# children: a backend without them runs with none, and the prompt has no delegation sentence
+ok "backend: child agents on a backend without them run with none" stub_rc 0 CR_CHILD_AGENTS=3
+ok "backend: ...children.max is 0" jqt '.children.max == 0' "$sd/stub-seen/request.json"
+ok "backend: ...the prompt delegates nothing" cmp "$T/fixtures/prompt-default.txt" "$sd/stub-seen/prompt.txt"
+ok "backend: ...and the log says so" has 'child agents' "$sd/log"
+# selection
+ok "backend: a relative adapter path is refused" stub_rc 64 CR_BACKEND_ADAPTER=tests/claude-review/backends/stub.sh
+ok "backend: a missing adapter is refused" stub_rc 64 CR_BACKEND_ADAPTER=/nonexistent/x.sh
+cp "$SB" "$tmp/nomanifest.sh"
+ok "backend: an adapter without a manifest is refused" stub_rc 64 CR_BACKEND_ADAPTER="$tmp/nomanifest.sh"
+cp "$SB" "$tmp/c2.sh"
+jq '.contract = 2' "$T/backends/stub.json" >"$tmp/c2.json"
+ok "backend: a manifest of another contract is refused" stub_rc 64 CR_BACKEND_ADAPTER="$tmp/c2.sh"
+cp "$SB" "$tmp/weak.sh"
+jq '.enforces -= ["no_web"]' "$T/backends/stub.json" >"$tmp/weak.json"
+ok "backend: a backend that does not enforce every capability is refused" stub_rc 64 CR_BACKEND_ADAPTER="$tmp/weak.sh"
+ok "backend: an unknown CR_BACKEND name is refused" stub_rc 64 CR_BACKEND_ADAPTER= CR_BACKEND=nope
+ok "backend: a CR_BACKEND that is not a plain name is refused" stub_rc 64 CR_BACKEND_ADAPTER= CR_BACKEND=../tests/x
+# the claude backend: pre-spend refusals are 64 too
+rc64() { local rc=0; box "$@" || rc=$?; [[ $rc -eq 64 ]] || { echo "exit $rc"; cat "$bd/log"; return 1; }; }
+ok "claude backend: a bad model is refused with 64" rc64 CR_MODEL=gpt-4
+ok "claude backend: a missing token is refused with 64" rc64 CLAUDE_CODE_OAUTH_TOKEN=
+box_bin=$tmp/old-claude ok "claude backend: a CLI that cannot confine reads is refused with 64" rc64
+ok "claude backend: CR_BACKEND=claude is the default" box CR_BACKEND=claude
+ok "claude backend: CR_BACKEND_EXEC names the CLI (CR_CLAUDE_BIN is its old name)" bash -c 'd=$(mktemp -d -p "$1"); env CR_DIR="$d" CR_BACKEND_EXEC="$2" CLAUDE_CODE_OAUTH_TOKEN=t bash "$3" >/dev/null 2>&1 && test -s "$d/argv.json"' _ "$tmp" "$tmp/argv-claude" "$S/claude-review-model.sh"
+# the core is backend-neutral: no vendor, model or CLI name outside scripts/backends/, apart from the
+# script names (claude-review-*, renamed in a later release) and the old variable kept as an alias
+core_neutral() {
+  local f bad=0
+  for f in "$S"/claude-review-{model,prompt,fetch,post,fail,gate,diffmap,validate,protected,lib,envcheck}.sh; do
+    if sed -e 's/claude-review//g' -e 's/CR_CLAUDE_BIN//g' "$f" | grep -niE 'claude|anthropic|sonnet|opus|haiku|fable'; then
+      echo "^ in $f"
+      bad=1
+    fi
+  done
+  ((bad == 0))
+}
+ok "core: no backend names in the core scripts" core_neutral
+ok "core: the claude backend lives in scripts/backends" test -f "$S/backends/claude.sh" -a -f "$S/backends/claude.json"
+
 # ---------------------------------------------------------------- Action defaults
 A=$root/actions/claude-review/action.yml
 input_default() { awk -v k="  $1:" '$0 == k {f = 1; next} f && /^  [a-z]/ {exit} f && /^    default:/ {sub(/^    default: */, ""); gsub(/"/, ""); print; exit}' "$A"; }
 ok "action: max-budget-usd defaults to 2 (a spend cap is on unless the caller clears it)" test "$(input_default max-budget-usd)" = 2
 ok "action: child-agents defaults to 0" test "$(input_default child-agents)" = 0
+ok "action: a model step refused before spend (refused=true) is not counted" grep -qF "CR_COUNTED: \${{ (steps.model.outcome == 'failure' && steps.model.outputs.refused != 'true') || steps.post.outcome == 'failure' }}" "$A"
 
 echo "${count} checks, ${fails} failed"
 ((fails == 0))

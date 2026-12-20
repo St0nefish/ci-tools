@@ -130,11 +130,50 @@ cr_get_all() {
   done
 }
 
-# ---------------------------------------------------------------- reviewer settings and guidance
+# ---------------------------------------------------------------- reviewer settings, backend and guidance
 
-# cr_valid_model <name>: a model alias the CLI accepts (sonnet, opus, haiku, fable) or a full
-# claude-* model id; nothing else reaches --model.
-cr_valid_model() { [[ "$1" =~ ^(sonnet|opus|haiku|fable|claude-[a-z0-9][a-z0-9.-]{1,62})$ ]]; }
+# CR_BACKEND_CAPS: what every backend must enforce on the model process (scripts/backends/README.md):
+# reads only under the scratch dir, no shell, no writes, no web, no MCP, nothing persisted, no repo or
+# user configuration, no traffic but the model API. A backend whose manifest does not list all of
+# them is refused.
+CR_BACKEND_CAPS='["fs_read_workdir","no_exec","no_write","no_web","no_mcp","no_persistence","no_user_config","no_telemetry"]'
+
+# cr_backend: selects the review backend and sets cr_adapter, cr_manifest and cr_backend_name.
+# CR_BACKEND_ADAPTER (an absolute path, trusted, on the runner) wins; else CR_BACKEND (a plain name,
+# default the one in scripts/backends/DEFAULT) names scripts/backends/<name>.sh. The manifest is the
+# adapter's path with .json for .sh. Fails (the reason in cr_backend_error) when either is missing, the manifest is
+# not contract 1, or it does not enforce every capability in CR_BACKEND_CAPS. Neither variable may
+# come from the PR.
+# shellcheck disable=SC2034 # the cr_backend globals are read by the scripts that source this file
+cr_adapter='' cr_manifest='' cr_backend_name='' cr_backend_error=''
+# shellcheck disable=SC2034
+cr_backend() {
+  local here name missing
+  cr_backend_error=""
+  here=$(dirname "${BASH_SOURCE[0]}")
+  if [[ -n "${CR_BACKEND_ADAPTER:-}" ]]; then
+    cr_adapter=$CR_BACKEND_ADAPTER
+    [[ "$cr_adapter" == /* && "$cr_adapter" == *.sh ]] ||
+      { cr_backend_error="CR_BACKEND_ADAPTER must be an absolute path to a .sh file"; return 1; }
+  else
+    name=${CR_BACKEND:-$(cat "$here/backends/DEFAULT")}
+    [[ "$name" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] ||
+      { cr_backend_error="backend '${name:0:40}' must be a plain name (a-z, 0-9, -)"; return 1; }
+    cr_adapter=$here/backends/$name.sh
+  fi
+  [[ -f "$cr_adapter" && -r "$cr_adapter" ]] || { cr_backend_error="backend adapter ${cr_adapter} not found"; return 1; }
+  cr_manifest=${cr_adapter%.sh}.json
+  jq -e 'type == "object"' "$cr_manifest" >/dev/null 2>&1 ||
+    { cr_backend_error="backend manifest ${cr_manifest} is missing or not JSON"; return 1; }
+  jq -e '.contract == 1 and (.name | type == "string" and test("^[a-z0-9][a-z0-9-]{0,31}$"))
+    and (.token_env | type == "string" and test("^[A-Z_][A-Z0-9_]{0,63}$"))
+    and (.model_pattern | type == "string") and (.default_model | type == "string")
+    and (.supports | type == "object")' "$cr_manifest" >/dev/null ||
+    { cr_backend_error="backend manifest ${cr_manifest} is not a contract 1 manifest (name, token_env, model_pattern, default_model, supports)"; return 1; }
+  missing=$(jq -r --argjson n "$CR_BACKEND_CAPS" '$n - (.enforces // []) | join(", ")' "$cr_manifest")
+  [[ -z "$missing" ]] || { cr_backend_error="backend ${cr_manifest} does not enforce: ${missing}"; return 1; }
+  cr_backend_name=$(jq -r .name "$cr_manifest")
+}
 
 # cr_int_in <value> <lo> <hi>: a decimal integer in lo..hi.
 cr_int_in() { [[ "$1" =~ ^[0-9]{1,9}$ ]] && ((10#$1 >= $2 && 10#$1 <= $3)); }

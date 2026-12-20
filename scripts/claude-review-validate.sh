@@ -5,7 +5,8 @@
 #   claude-review-protected.sh, and is empty or absent when it touches none)
 # Env: CR_BLOCK_SEVERITY (blocking | suggestion | nit), CR_ROUND and CR_HEAD_SHA (the heading; set
 #   by the post step), CR_CREDENTIAL_PATTERN (the reviewer's own credential shape, a regex: any match
-#   rejects the review; the Claude adapter's default is sk-ant-...), CR_REDACT_PATTERNS (extra
+#   rejects the review; default: the backend manifest's credential_pattern, see cr_backend, also when
+#   set but empty), CR_REDACT_PATTERNS (extra
 #   regexes, one per line, replaced with [redacted] on top of the built-in token shapes).
 #
 # Input: review.json schema_version 2 (claude-review-prompt.sh REVIEW_SCHEMA plus the version the
@@ -42,6 +43,8 @@
 # with a note; the footer always stays.
 # Output: {"verdict", "reasons", "summary", "comments": [{"path","line","position","body"}]}
 set -euo pipefail
+# shellcheck source=scripts/claude-review-lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/claude-review-lib.sh"
 
 review=${1:?review.json}
 map=${2:?diffmap.json}
@@ -56,7 +59,16 @@ round=${CR_ROUND:-}
 [[ "$round" =~ ^[0-9]{1,6}$ ]] || round=""
 head=${CR_HEAD_SHA:-}
 [[ "$head" =~ ^[0-9a-f]{7,64}$ ]] || head=""
-cred=${CR_CREDENTIAL_PATTERN:-'sk-ant-[A-Za-z0-9_-]{10,}'}
+# set and non-empty overrides; empty or unset is the backend manifest's pattern (an empty value never
+# turns the check off)
+if [[ -n "${CR_CREDENTIAL_PATTERN:-}" ]]; then
+  cred=$CR_CREDENTIAL_PATTERN
+else
+  cr_backend || err "$cr_backend_error"
+  cred=$(jq -r '.credential_pattern // ""' "$cr_manifest")
+fi
+# no pattern: a regex that never matches (an empty one would match everything)
+[[ -n "$cred" ]] || cred='$.^'
 max=${CR_REVIEW_BODY_MAX:-60000} # the review body cap (GitHub's limit is 65536); lower only in tests
 if ! [[ "$max" =~ ^[0-9]{4,5}$ ]] || ((max < 1000 || max > 60000)); then err "CR_REVIEW_BODY_MAX must be 1000..60000"; fi
 touched='[]'

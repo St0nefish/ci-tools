@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The review prompt and the output schema, harness-neutral: nothing here names a vendor, a model or a
-# harness's tools. The harness adapter (claude-review-model.sh for Claude Code) supplies the parts
-# that are its own (rp_delegation) and decides how the schema is enforced. Source it; it defines:
+# The review prompt and the output schema, backend-neutral: nothing here names a vendor, a model or a
+# CLI's tools. The model step (claude-review-model.sh) fills rp_delegation from the backend's
+# manifest, and the backend adapter decides how the schema is enforced. Source it; it defines:
 #
 #   REVIEW_SCHEMA   the JSON schema of the review the model returns: structure only (types, enums,
 #                   required fields, no other fields). Length and count caps are stated in the prompt

@@ -192,7 +192,8 @@ runs:
       run: '"${ACTION_PATH}/../../scripts/claude-review-post.sh"'
 
     # A run that failed after the fetch says so on the PR. When it spent (the model or the post
-    # step failed) the notice carries a marker that counts toward max-rounds.
+    # step failed) the notice carries a marker that counts toward max-rounds; a model step that was
+    # refused before the model started (exit 64, refused=true) spent nothing and is not counted.
     - name: Post a failure notice
       if: failure() && steps.gate.outputs.run == 'true' && steps.fetch.outputs.round != ''
       shell: bash
@@ -206,8 +207,8 @@ runs:
         CR_TOKEN: ${{ inputs.reviewer-token }}
         CR_HEAD_SHA: ${{ steps.fetch.outputs.head-sha }}
         CR_ROUND: ${{ steps.fetch.outputs.round }}
-        CR_COUNTED: ${{ steps.model.outcome == 'failure' || steps.post.outcome == 'failure' }}
-        CR_REASON: ${{ (steps.model.outcome == 'failure' && 'the model run failed or timed out') || (steps.post.outcome == 'failure' && 'the review could not be validated or posted') || steps.fetch.outputs.fail-reason || 'the pull request could not be fetched' }}
+        CR_COUNTED: ${{ (steps.model.outcome == 'failure' && steps.model.outputs.refused != 'true') || steps.post.outcome == 'failure' }}
+        CR_REASON: ${{ (steps.model.outputs.refused == 'true' && 'the review backend refused the run before it started (check the reviewer settings)') || (steps.model.outcome == 'failure' && 'the model run failed or timed out') || (steps.post.outcome == 'failure' && 'the review could not be validated or posted') || steps.fetch.outputs.fail-reason || 'the pull request could not be fetched' }}
         CR_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: '"${ACTION_PATH}/../../scripts/claude-review-fail.sh"'
 
