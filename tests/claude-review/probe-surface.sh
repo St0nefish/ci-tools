@@ -42,11 +42,11 @@ command -v node >/dev/null || {
   echo "INCONCLUSIVE: node is needed for the fake API" >&2
   exit 2
 }
-# Ceilings on the first request's whole body, in bytes. Measured with Claude Code 2.1.351: about
-# 9.3 KB without child agents, 14 KB with them (the review prompt and the Agent tool's schema are the
-# rest); the CLI's default system prompt alone would add about 4.5 KB, the pre-v0.11 tool set 45 KB.
-max_body=${PROBE_MAX_BODY:-12000}
-max_body_children=${PROBE_MAX_BODY_CHILDREN:-18000}
+# Ceilings on the first request's whole body, in bytes. Measured with Claude Code 2.1.351: 16.5 KB
+# without child agents, 20.9 KB with them (the review template's prompt and schema are about 7 KB of
+# that); the CLI's default system prompt alone would add about 4.5 KB, the pre-v0.11 tool set 45 KB.
+max_body=${PROBE_MAX_BODY:-20000}
+max_body_children=${PROBE_MAX_BODY_CHILDREN:-24500}
 max_system=1500
 
 work=$(mktemp -d)

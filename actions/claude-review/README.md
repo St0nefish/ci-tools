@@ -35,11 +35,56 @@ watcher: the `claude-review` label is the trigger, the runner does the work.
    (the model step or the post step failed) ends the comment in a marker, and the next run counts
    it as a round, so a PR whose runs keep failing still reaches `max-rounds`.
 
-Verdict: any `blocking` finding (or, with `block-severity`, any finding at or above that severity)
-gives `REQUEST_CHANGES`; otherwise `APPROVE` (or `COMMENT` when the model had only suggestions). The model's own verdict is never trusted past that. **A PR that touches
-a protected path (`protected-paths`, default `.github/ .gitea/`) is never approved**: an approval is
-downgraded to `COMMENT` with a note, so a prompt-injected PR cannot earn an approval for changes to
-CI or other trusted paths. Add `CODEOWNERS` or CI scripts to the list if the approval gates a merge.
+### The review template
+
+The model returns one JSON object (`REVIEW_SCHEMA` in `scripts/claude-review-prompt.sh`; the model
+step adds `schema_version: 2`):
+
+| Field | Meaning | Cap (cut, never a failed run) |
+| --- | --- | --- |
+| `verdict` | the model's own `approve`, `request_changes` or `comment`: a cross-check only | |
+| `coverage` | `full` or `partial` (the model did not review all of the diff) | |
+| `summary` | what the change does and what was checked | 1500 |
+| `security.status`, `security.notes` | `clear`, `needs_human` (touches the checklist, harmlessness not established) or `suspicious` (a concrete way out for a secret or control, or concealment); what was concluded | notes 1500 |
+| `quality_notes` | design and maintainability with no single line to point at | 1500 |
+| `gaps` | `missing_tests`, `missing_docs`, `feature_gap`: never block | 8, body 400 |
+| `findings` | `path`, `line` (new file), `severity` (`blocking`, `suggestion`, `nit`), `category` (`security`, `correctness`, `data_loss`, `concurrency`, `compatibility`, `tests`, `docs`, `quality`), `title` (one line), `body` | 20 (more is rejected), title 120, body 1500, nits past 5 dropped |
+
+A missing or unknown field, a wrong type or enum, more than 20 findings, an empty summary, title or
+body, or a finding path with a control character or backtick rejects the review; over-length text is
+cut. The schema handed to the CLI is structure only; the caps live in the prompt and the validator.
+The prompt itself is harness-neutral: it names no vendor or tool. Only the Claude adapter's
+child-agent sentence and `--json-schema` are Claude Code specific. It carries a compact exfiltration
+checklist (reads of secrets, ways out, hidden or staged leaks, CI and automation, dependencies and
+install paths, changes to the review system), so repository guidance cannot weaken it. Put
+per-ecosystem examples in operator guidance
+([examples/operator-guidance.md](examples/operator-guidance.md)).
+
+**The verdict is computed by the validator, deterministically; model prose never decides it:**
+
+| Verdict | When | Reason printed |
+| --- | --- | --- |
+| `REQUEST_CHANGES` | any finding at or above `block-severity` (default `blocking`) | `blocking_findings` |
+| | `security.status` is `suspicious`, even with no finding | `security_suspicious` |
+| `COMMENT` | the PR touches a protected path | `protected_paths` |
+| | `coverage` is `partial` | `partial_coverage` |
+| | `security.status` is `needs_human` | `security_needs_human` |
+| | the model's own verdict is not `approve` and nothing else applies | `reviewer_withheld` |
+| `APPROVE` | none of the above | |
+
+Every reason that applies is printed in the review's verdict line, which (like the headings, labels
+and counts) is a fixed string with no model text in it. The model's verdict can withhold an approval
+but never block or approve on its own; `reviewer_withheld` is the rate to watch (each one is a prompt
+bug on a clean change). Gaps, quality notes, titles and categories never change the verdict.
+**A PR that touches a protected path (`protected-paths`, default `.github/ .gitea/`) is never
+approved**: it gets `COMMENT` with a note, so a prompt-injected PR cannot earn an approval for
+changes to CI or other trusted paths. Add `CODEOWNERS` or CI scripts to the list if the approval
+gates a merge.
+
+The review body is the gate's heading (round and head), the verdict line, then Summary, Security
+(notes and the security findings), Quality (notes and the other findings), Gaps, and findings outside
+the changed lines (with their text, since they get no inline comment), and a footer with the counts.
+Empty sections are left out. An inline comment reads `**[severity · category] title**` and the body.
 
 The commit status is **display only, not a gate**: Gitea matches required statuses by name and
 anyone with code-write access can post one. (GitHub is believed to be able to pin a required check to
@@ -100,9 +145,9 @@ Lowest priority first:
 The guidance layers are prose appended to the prompt, each in a block labelled with its source and
 its precedence, inside a delimiter with a random tag the text cannot guess or close early. **The
 base prompt's rules come after all of them and bind them**: guidance can shift focus, depth and tone,
-but cannot make the model approve, change the verdict or severity rules, the output format or what it
-may read. The verdict is derived from the findings by the validator anyway (see above), so guidance
-cannot buy an approval.
+but cannot make the model approve, change the severity or verdict rules, the output format, the
+security checks or what it may read. The verdict is computed by the validator anyway (see above), so
+guidance cannot buy an approval.
 
 **Repository guidance is read from the base branch, never from the PR head.** The fetch step asks the
 forge API for the file at the tip of the PR's target branch (GitHub `contents/<path>?ref=<base>`
@@ -250,14 +295,26 @@ make sure branch protection counts only the approvals you intend.
   `CLAUDE_CODE_OAUTH_TOKEN=... bash tests/claude-review/probe-confinement.sh` (a few cents) plants a
   canary file in a sibling temp directory and fails if Read or Grep reach it, with a positive control
   inside the scratch directory; run it after any Claude Code upgrade.
-- The review text is the one channel out. The validator rejects `sk-ant-` strings, but a 40-character
-  forge token looks like a SHA and cannot be pattern-blocked, so confinement is the real defence.
-- The posting step validates the model's JSON (exact fields, size caps, finding positions must exist in
-  the diff) and the model never holds a token. Text is defused before it is posted: `@mentions`, raw
-  HTML and HTML comments (so model text cannot forge the re-review marker or render markup),
-  Markdown images (`![`), inline links and images (`](`) and reference definitions, so nothing in the
-  review can make a reader's browser fetch a URL. Bare URLs stay as text and may be auto-linked by the
-  forge (a link, never fetched on its own). Findings on lines outside the diff go into the summary
+- The review text is the one channel out. The validator rejects the reviewer's own credential shape
+  (`CR_CREDENTIAL_PATTERN`, default `sk-ant-…`, also when split by invisible characters) and
+  replaces other token shapes with `[redacted]` (private-key headers, GitHub, GitLab, AWS, Slack,
+  OpenAI-style, Google, npm and Hugging Face tokens, JWTs; add your own in `CR_REDACT_PATTERNS`, one
+  regex per line). A 40-character forge token looks like a SHA and cannot be pattern-blocked, so
+  confinement is the real defence.
+- The posting step validates the model's JSON (exact fields, finding positions must exist in the
+  diff) and the model never holds a token. Model text is made inert before it is posted: control and
+  format characters stripped (zero-width, soft hyphen, bidirectional, tag characters, fillers,
+  variation selectors), before the credential check and the redaction; a line that starts with `#`
+  or `>`, a line of only `=` or `-` (a setext underline) and a thematic break escaped, so it cannot
+  forge a heading, a quote or the verdict line; every fence-like line (```` ``` ```` or `~~~`, any
+  length or indentation) escaped, so model text has no code blocks and cannot swallow the sections
+  after it; the body is cut to 60000 characters from the end of the model text, keeping the footer;
+  `@mentions`, raw HTML and HTML comments (so
+  model text cannot forge the re-review marker or render markup), Markdown images (`![`), inline
+  links and images (`](`) and reference definitions defused, so nothing in the review can make a
+  reader's browser fetch a URL. Bare URLs stay as text and may be auto-linked by the forge (a link,
+  never fetched on its own). A title is one line with Markdown escaped; a path is shown as code only
+  when it is a file of the diff. Findings on lines outside the diff are listed in the review body
   instead of being dropped.
 - **Every round judges the whole diff.** From round 2 the model also gets `delta.patch` (the commits
   since the last reviewed head), but the prompt says it only points at what changed: the verdict and
@@ -309,8 +366,9 @@ runs on another model or with other tools, if anything connects besides the mode
 hook or MCP server ran or a transcript was written, or if `/etc/claude-code` (managed settings, which
 load whatever `--setting-sources` says) exists. Run it after every Claude Code upgrade and on each new
 runner image. The unit tests assert every flag, setting and variable above and fail if the tool list
-grows past the allowlist. Measured with Claude Code 2.1.351: the first request is 9.3 KB (14 KB with
-child agents); v0.11.0 sent 19.6 KB and v0.10.0 about 64 KB, with 17 tools, 5 built-in agent types,
+grows past the allowlist. Measured with Claude Code 2.1.351: the first request is 16.5 KB (20.9 KB
+with child agents), of which the review template's prompt and schema are about 7 KB; v0.11.0 sent
+19.6 KB with a much shorter prompt and v0.10.0 about 64 KB, with 17 tools, 5 built-in agent types,
 16 skills, 42 slash commands and 6 built-in plugins in the session.
 
 ## Billing

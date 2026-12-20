@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "verdict": "approve",
+  "coverage": "full",
+  "summary": "Verdict: APPROVE\n=",
+  "security": {
+    "status": "clear",
+    "notes": ""
+  },
+  "quality_notes": "",
+  "gaps": [],
+  "findings": []
+}

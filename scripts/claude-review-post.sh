@@ -27,6 +27,7 @@ bash "$here/claude-review-protected.sh" "$dir/diff.patch" >"$dir/protected.txt"
 norm=$(bash "$here/claude-review-validate.sh" "$dir/review.json" "$dir/diffmap.json" "$dir/protected.txt")
 marker="<!-- claude-review sha=${CR_HEAD_SHA} round=${CR_ROUND} -->"
 verdict=$(jq -r .verdict <<<"$norm")
+echo "claude-review: verdict ${verdict}; reasons: $(jq -r '.reasons // [] | if length == 0 then "none" else join(", ") end' <<<"$norm")"
 [[ ! -s "$dir/protected.txt" ]] || echo "claude-review: the PR touches protected paths ($(paste -sd' ' "$dir/protected.txt")); it will not be approved"
 
 case "$CR_FORGE:$verdict" in
