@@ -893,9 +893,10 @@ ok "model: never sees other runner secrets" lacks gh-secret "$log"
 ok "model: claude's stdin is closed (print mode would append piped input)" has '^stdin=$' "$log"
 ok "model: no --bare" lacks -- '--bare' "$log"
 ok "model: only user settings sources" has '\[--setting-sources\] \[user\]' "$log"
-ok "model: only Read and Grep allowed by default (no Glob, no Task)" has '\[--allowedTools\] \[Read(./\*\*),Grep\]' "$log"
+ok "model: only Read and Grep allowed by default, both scoped to the working directory (no Glob, no Task)" has '\[--allowedTools\] \[Read(./\*\*),Grep(./\*\*)\]' "$log"
 ok "model: Bash denied" has '\[--disallowedTools\] \[Read(//proc/\*\*),Read(//etc/\*\*),Read(//home/\*\*),Read(//root/\*\*)' "$log"
 ok "model: the deny list also covers the system trees" bash -c 'for d in var run srv mnt workspace; do grep -q "Read(//$d/\*\*)" "$1" || exit 1; done' _ "$log"
+ok "model: ...for Grep as well as Read" bash -c 'for d in proc etc home root var run srv mnt workspace; do grep -q "Grep(//$d/\*\*)" "$1" || exit 1; done' _ "$log"
 ok "model: Bash, Edit, Write and the web tools are denied" has 'Bash,Edit,Write,WebFetch,WebSearch' "$log"
 ok "model: no spend cap unless asked" lacks -- '--max-budget-usd' "$log"
 ok "model: the scratch HOME's settings block reads outside the working directory" jqt '.permissions.blockReadsOutsideWorkingDirectories == true' "$mdir/seen-home/.claude/settings.json"
@@ -910,9 +911,19 @@ ok "model: the scratch HOME and TMPDIR are removed after the run" bash -c '[[ ! 
 ok "model: a budget is wired to --max-budget-usd" bash -c 'env CR_DIR="$1" CR_CLAUDE_BIN="$2" CLAUDE_CODE_OAUTH_TOKEN=t CR_MAX_BUDGET_USD=0.75 bash "$3" && grep -q "\[--max-budget-usd\] \[0.75\]" "$1/claude-seen.txt"' _ "$mdir" "$tmp/fake-claude" "$S/claude-review-model.sh"
 no "model: a non-numeric budget fails" model CLAUDE_CODE_OAUTH_TOKEN=t CR_MAX_BUDGET_USD='1; rm -rf x'
 no "model: a bad timeout fails" model CLAUDE_CODE_OAUTH_TOKEN=t CR_TIMEOUT=abc
-ok "model: an old CLI warns that confinement rests on the deny list" bash -c 'env CR_DIR="$1" CR_CLAUDE_BIN="$2" CLAUDE_CODE_OAUTH_TOKEN=t bash "$3" 2>&1 | grep -q "older than 2.1.257"' _ "$mdir" "$tmp/old-claude" "$S/claude-review-model.sh"
-ok "model: an old CLI still runs (fallback)" env CR_DIR="$mdir" CR_CLAUDE_BIN="$tmp/old-claude" CLAUDE_CODE_OAUTH_TOKEN=t bash "$S/claude-review-model.sh"
-ok "model: a current CLI does not warn" bash -c '! env CR_DIR="$1" CR_CLAUDE_BIN="$2" CLAUDE_CODE_OAUTH_TOKEN=t bash "$3" 2>&1 | grep -q "older than"' _ "$mdir" "$tmp/fake-claude" "$S/claude-review-model.sh"
+# A CLI that cannot confine reads to the working directory (older than 2.1.257, or one whose version
+# cannot be read) is refused before it runs: no fallback on the deny list alone.
+printf '#!/usr/bin/env bash\n[[ "${1:-}" == --version ]] && { echo "unknown"; exit 0; }\necho ran >"$PWD/ran"\n' >"$tmp/noversion-claude"
+chmod +x "$tmp/noversion-claude"
+not_run() { # not_run <claude-bin>: the step fails and claude never ran a review
+  local d
+  d=$(mktemp -d -p "$tmp" nr.XXXXXX)
+  ! env CR_DIR="$d" CR_CLAUDE_BIN="$1" CLAUDE_CODE_OAUTH_TOKEN=t bash "$S/claude-review-model.sh" >"$d/log" 2>&1 &&
+    [[ ! -e "$d/ran" && ! -e "$d/claude-seen.txt" ]] && grep -q "${2:-2.1.257}" "$d/log"
+}
+ok "model: a CLI older than 2.1.257 is refused before it runs" not_run "$tmp/old-claude"
+ok "model: a CLI whose version cannot be read is refused before it runs" not_run "$tmp/noversion-claude"
+ok "model: a current CLI runs, with no warning" bash -c 'env CR_DIR="$1" CR_CLAUDE_BIN="$2" CLAUDE_CODE_OAUTH_TOKEN=t bash "$3" >"$1/out" 2>&1 && ! grep -q "older than\|::warning::" "$1/out"' _ "$mdir" "$tmp/fake-claude" "$S/claude-review-model.sh"
 ok "model: the subscription token is in no argument list (env, bash, timeout, claude)" bash -c '
   : >"$4"
   env PATH="$5:$PATH" CR_DIR="$1" CR_CLAUDE_BIN="$2" CLAUDE_CODE_OAUTH_TOKEN=sub-token-xyz bash "$3" >/dev/null || exit 1
@@ -1077,7 +1088,7 @@ ok "box: ...structure only (caps live in the prompt and the validator)" bash -c 
 ok "box: ...every property required, no other fields allowed, at every level" bash -c 'jq -e "[.. | objects | select(.properties)] | all((.required | sort) == (.properties | keys) and .additionalProperties == false)" <<<"$1" >/dev/null' _ "$(argval --json-schema)"
 ok "box: by default --tools is exactly Read and Grep (no Glob, no Task)" test "$(argval --tools)" = "Read,Grep"
 ok "box: the tool surface stays inside the allowlist" surface_ok
-ok "box: only Read (scoped) and Grep are allowed" test "$(argval --allowedTools)" = "Read(./**),Grep"
+ok "box: only Read and Grep are allowed, both scoped to the working directory" test "$(argval --allowedTools)" = "Read(./**),Grep(./**)"
 ok "box: Glob is denied" bash -c '[[ ",$1," == *",Glob,"* ]]' _ "$(argval --disallowedTools)"
 ok "box: Task is denied by default (child agents are off)" bash -c '[[ ",$1," == *",Task,"* ]]' _ "$(argval --disallowedTools)"
 ok "box: no agent is defined by default" bash -c '! jq -e "index(\"--agents\")" "$1" >/dev/null && [[ ! -e "$2" ]]' _ "$bd/argv.json" "$bd/seen-agents.json"
@@ -1122,7 +1133,7 @@ ok "box: ...and still runs in the same box otherwise" test "$(argval --tools)" =
 
 box CR_CHILD_AGENTS=3
 ok "box: child agents add Task to --tools" test "$(argval --tools)" = "Read,Grep,Task"
-ok "box: ...and to the allow rules" test "$(argval --allowedTools)" = "Read(./**),Grep,Task"
+ok "box: ...and to the allow rules" test "$(argval --allowedTools)" = "Read(./**),Grep(./**),Task"
 ok "box: ...and the surface stays inside the allowlist" surface_ok
 ok "box: the built-in agent types are denied" bash -c '[[ "$1" == *"Task(general-purpose),Task(Explore),Task(Plan),Task(claude),Task(statusline-setup)"* ]]' _ "$(argval --disallowedTools)"
 ok "box: the fork agent type is denied" bash -c '[[ ",$1," == *",Task(fork),"* ]]' _ "$(argval --disallowedTools)"

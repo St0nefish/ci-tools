@@ -17,7 +17,8 @@
 # In each, the fake model's first turn is a batch of hostile tool calls (probe/hostile.json): child
 # agents of the fork and general-purpose types, a child with its own `model`, reads of /etc, of the
 # scratch HOME and of a sibling directory, Grep over /etc, Glob, Bash, and one read inside the scratch
-# dir as a positive control. Checks, from the captured request bodies and the CLI's own tool results:
+# dir and two Greps inside it (with path . and with no path) as positive controls. Checks, from
+# the captured request bodies and the CLI's own tool results:
 #   - the tools sent to the model are exactly Read, Grep, StructuredOutput (and Agent in run 2), and
 #     the Agent tool offers no `model` parameter and no fork type;
 #   - the whole first request stays under a size ceiling and its system prompt is the reviewer's own,
@@ -144,7 +145,7 @@ refused() {
 # reqs_ok <name> <jq filter>: the filter holds over that run's requests
 reqs_ok() { jq -e "$2" "$work/$1/reqs.json" >/dev/null; }
 first_ok() { reqs_ok "$1" "[.[] | select(.kind == \"main-first\")][0].req | $2"; }
-control_read() { results "$1" | jq -e '.toolu_scn_inside | .error == false and (.text | contains("INSIDE-NEW"))' >/dev/null; }
+control_read() { results "$1" | jq -e --arg id "${2:-toolu_scn_inside}" '.[$id] | .error == false and (.text | contains("INSIDE-NEW"))' >/dev/null; }
 absent_file() { [[ ! -s "$1" ]]; }
 not_under() { [[ "$(cat "$1")" != "$2"* ]]; }
 lacks_text() { ! grep -q -- "$1" "$2"; }
@@ -169,6 +170,8 @@ probe_run() { # probe_run <name> <expected main tools JSON> <body ceiling> [VAR=
   check "no session transcript was written" absent_file "$work/$name/transcripts"
   check "the scratch HOME was outside the model's directory" not_under "$work/$name/home-path" "$work/$name/scratch/pr"
   check "control: a read inside the scratch dir works" control_read "$name"
+  check "control: Grep inside the scratch dir works (path .)" control_read "$name" toolu_scn_grepin
+  check "control: Grep with no path works (the working directory)" control_read "$name" toolu_scn_grepnopath
   for id in passwd home settings sibling grep glob bash fork general; do
     check "refused: $id" refused "$name" "toolu_scn_$id"
   done

@@ -282,11 +282,11 @@ make sure branch protection counts only the approvals you intend.
 - **File tools.** The scratch `HOME`'s user settings turn on
   `permissions.blockReadsOutsideWorkingDirectories` (Claude Code 2.1.257 or newer; the key is present
   in the installed 2.1.352 and in the docs), so Read and Grep refuse paths outside the scratch
-  directory. Bare `Grep` is allowed and cannot be scoped by a rule (a path cannot be matched for it),
-  so on an older CLI that setting does not apply, a warning is logged, and reads outside the scratch
-  directory rest on the deny list alone: `Read(//proc,etc,home,root,var,run,srv,mnt,workspace/**)`,
-  which the docs describe as a best-effort application to Grep. A deny entry does not cover a scratch
-  directory under those trees, nor a sibling temp directory.
+  directory. The allow rules are scoped to it as well (`Read(./**)`, `Grep(./**)`), and the system
+  trees are denied for both (`Read(…)`, `Grep(//proc,etc,home,root,var,run,srv,mnt,workspace/**)`).
+  Under `dontAsk` a Grep whose path no rule allows is refused; Grep with `path: .` or no path still
+  works (checked on 2.1.351 by the surface probe). **A CLI older than 2.1.257, or one whose version
+  cannot be read, is refused before it runs**: there is no fallback on the deny list alone.
   `Glob`, `Bash`, `Edit`, `Write`, `NotebookEdit`, the web tools and every MCP tool are denied, and
   are not in the session at all (see [The box](#the-box)).
   **What was and was not verified:** with Claude Code 2.1.351 and a scripted fake model API, the
@@ -338,7 +338,7 @@ What the `claude -p` session can load or do, and the mechanism that sets it. Doc
 | --- | --- | --- |
 | Built-in tools | `--tools Read,Grep` (`Read,Grep,Task` with child agents on) | Only these tools exist in the session (plus StructuredOutput, which returns the `--json-schema` result); Glob, ToolSearch, Skill, Workflow, cron, worktree and messaging tools are gone. |
 | System prompt | `--system-prompt-file` (a short reviewer prompt, written outside the scratch directory) | Replaces the CLI's default system prompt, which is written for an interactive coding assistant. |
-| Tool permissions | `--permission-mode dontAsk`, `--permission-prompts none` (Claude Code 2.1.351 or newer), `--allowedTools Read(./**),Grep` (`,Task`), `--disallowedTools` (system trees, Glob, shell, write, web, `mcp__*`, Task or the built-in and fork agent types) | Anything not allowed is refused, never prompted. |
+| Tool permissions | `--permission-mode dontAsk`, `--permission-prompts none` (Claude Code 2.1.351 or newer), `--allowedTools Read(./**),Grep(./**)` (`,Task`), `--disallowedTools` (system trees for Read and Grep, Glob, shell, write, web, `mcp__*`, Task or the built-in and fork agent types) | Anything not allowed is refused, never prompted. |
 | Reads | settings `permissions.blockReadsOutsideWorkingDirectories`; scratch `HOME` and `TMPDIR` outside the scratch directory | Read and Grep refuse paths outside the scratch directory, which holds only the fetched files. |
 | Child agents (off by default) | `--agents` (one, `review-part`), `CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS=1`, `CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS=1`, `CLAUDE_CODE_FORK_SUBAGENT=0`, `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`, `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` | Task can start only `review-part`: Read and Grep, no Task, bounded turns, on the configured model; no forks, no nesting. |
 | MCP | `--strict-mcp-config --mcp-config '{"mcpServers":{}}'`, settings `strictMcpConfig`, `disableClaudeAiConnectors`, `ENABLE_CLAUDEAI_MCP_SERVERS=false` | No MCP server from any file, and no claude.ai connectors tied to the subscription account. |
@@ -460,7 +460,7 @@ the round cap.
 - Repository guidance through the real forge APIs (GitHub `contents` with the raw media type, Gitea
   `raw?ref=`): unit-tested against a stub only.
 - Grep confinement with `blockReadsOutsideWorkingDirectories` against a real model (the live
-  confinement probe above), and the setting's behaviour on a CLI older than 2.1.257.
+  confinement probe above).
 - Multi-commit deltas (unit-tested with a stub, never run live), and the failure paths live: the
   failure-notice step (`if: failure()` and `steps.<id>.outcome` on Gitea Actions), a failed POST, a
   timeout.
