@@ -112,6 +112,8 @@ runs:
       run: echo "::warning::actions/claude-review is deprecated; use actions/agent-review (same inputs)"
     # deprecated-path: end
 
+    # Before the gate only what is wrong with a token present: a run without one (e.g. an event
+    # with no access to the secret) is skipped by the gate, not failed.
     - name: Check the inputs
       shell: bash
       env:
@@ -120,9 +122,6 @@ runs:
       run: |
         if [[ "$HAS_NEW" == true && "$HAS_OLD" == true ]]; then
           echo "::error::agent-review: set backend-token or claude-oauth-token, not both" >&2
-          exit 1
-        elif [[ "$HAS_NEW" != true && "$HAS_OLD" != true ]]; then
-          echo "::error::agent-review: backend-token is required" >&2
           exit 1
         elif [[ "$HAS_OLD" == true ]]; then
           echo "::warning::agent-review: the claude-oauth-token input is deprecated; use backend-token"
@@ -146,6 +145,22 @@ runs:
         CR_ANY_AUTHOR_LABELERS: ${{ inputs.any-author-labelers }}
         CR_ALLOWED_HEAD_PREFIX: ${{ inputs.allowed-head-prefix }}
       run: '"${ACTION_PATH}/../../scripts/agent-review-gate.sh"'
+
+    # A run the gate let through: refused before anything is fetched or spent.
+    - name: Check the backend settings
+      if: steps.gate.outputs.run == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        HAS_TOKEN: ${{ inputs.backend-token != '' || inputs.claude-oauth-token != '' }}
+        CR_MARKER_PREFIX: ${{ inputs.marker-prefix }}
+      run: |
+        if [[ "$HAS_TOKEN" != true ]]; then
+          echo "::error::agent-review: backend-token is required" >&2
+          exit 1
+        fi
+        source "${ACTION_PATH}/../../scripts/agent-review-lib.sh"
+        cr_marker_prefix >/dev/null
 
     - name: Check the runner for the backend
       if: steps.gate.outputs.run == 'true'

@@ -1659,7 +1659,27 @@ ok "action: model defaults to the backend's own default" test -z "$(input_defaul
 ok "action: the token reaches the model step as CR_BACKEND_TOKEN, old input name as fallback" grep -qF 'CR_BACKEND_TOKEN: ${{ inputs.backend-token || inputs.claude-oauth-token }}' "$A"
 ok "action: no CLAUDE_CODE_OAUTH_TOKEN in the action any more" bash -c '! grep -q CLAUDE_CODE_OAUTH_TOKEN "$1"' _ "$A"
 ok "action: both token inputs set is an error" grep -q 'set backend-token or claude-oauth-token, not both' "$A"
-ok "action: the marker prefix reaches the post and failure steps" test "$(grep -c 'CR_MARKER_PREFIX: ${{ inputs.marker-prefix }}' "$A")" -eq 2
+ok "action: the marker prefix reaches the settings check, the post and failure steps" test "$(grep -c 'CR_MARKER_PREFIX: ${{ inputs.marker-prefix }}' "$A")" -eq 3
+# The action's own check steps, run as the runner would: step_run <name> [VAR=value...] runs the
+# `run: |` script of the step with that name; step_if <name> prints its `if:`.
+step_script() { awk -v n="    - name: $1" '$0 == n {f = 1; next} f && /^    - name:/ {exit} f && /^      run: \|$/ {r = 1; next} r {sub(/^        /, ""); print}' "$A"; }
+step_if() { awk -v n="    - name: $1" '$0 == n {f = 1; next} f && /^    - name:/ {exit} f && /^      if:/ {sub(/^      if: */, ""); print; exit}' "$A"; }
+step_run() {
+  local name=$1
+  shift
+  env -i PATH="$PATH" ACTION_PATH="$root/actions/agent-review" "$@" bash -euo pipefail -c "$(step_script "$name")"
+}
+step_order() { grep -n "^    - name: $1\$" "$A" | cut -d: -f1; }
+ok "action: no token at all passes the checks before the spend gate (a skipped run stays green, as before)" step_run 'Check the inputs' HAS_NEW=false HAS_OLD=false
+no "action: ...both token inputs set is refused before the spend gate" step_run 'Check the inputs' HAS_NEW=true HAS_OLD=true
+ok "action: ...and that check runs before the gate" test "$(step_order 'Check the inputs')" -lt "$(step_order 'Spend gate')"
+ok "action: the token-required check runs only when the gate says run" test "$(step_if 'Check the backend settings')" = "steps.gate.outputs.run == 'true'"
+no "action: ...and refuses a run with no token" step_run 'Check the backend settings' HAS_TOKEN=false CR_MARKER_PREFIX=claude-review
+ok "action: ...and passes with a token" step_run 'Check the backend settings' HAS_TOKEN=true CR_MARKER_PREFIX=agent-review
+ok "action: ...the default marker prefix passes" step_run 'Check the backend settings' HAS_TOKEN=true CR_MARKER_PREFIX=
+no "action: a bad marker-prefix is refused by the settings check" step_run 'Check the backend settings' HAS_TOKEN=true CR_MARKER_PREFIX=agent_review
+ok "action: ...which runs before the fetch and the model step" test "$(step_order 'Check the backend settings')" -lt "$(step_order 'Fetch the PR into a scratch directory')"
+ok "action: ...with the marker prefix the post and failure steps use" grep -qF 'source "${ACTION_PATH}/../../scripts/agent-review-lib.sh"' <<<"$(step_script 'Check the backend settings')"
 
 echo "${count} checks, ${fails} failed"
 ((fails == 0))
