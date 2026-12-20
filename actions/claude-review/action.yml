@@ -43,10 +43,10 @@ inputs:
     description: "Optional effort level: low, medium, high, xhigh or max. Empty leaves the CLI default"
     default: ""
   child-agents:
-    description: "At most this many review-part child agents the model may run in parallel on parts of a large change (0..8); 0 removes the Task tool"
-    default: "3"
+    description: "Off by default (0, no Task tool). Above 0 the model may hand parts of a large change to read-only review-part child agents, at most this many in parallel (0..8); the prompt states that limit, nothing enforces it, and max-budget-usd bounds what children spend"
+    default: "0"
   child-agent-model:
-    description: "Model for the child agents: inherit (the main model), an alias or a claude-* id"
+    description: "Model for the child agents: inherit (the main model), an alias or a claude-* id; forced on every child, a call cannot choose another"
     default: inherit
   block-severity:
     description: "The lowest finding severity that blocks (forces request_changes): blocking, suggestion or nit"
@@ -76,8 +76,8 @@ inputs:
     description: "Turn limit for the model run"
     default: "12"
   max-budget-usd:
-    description: "Optional spend cap for one model run, passed as --max-budget-usd (the CLI can pass it slightly). Empty means no cap"
-    default: ""
+    description: "Spend cap for one model run in USD, passed as --max-budget-usd (the CLI can pass it by up to one turn of every agent running in parallel; child agents' spend counts). Empty means no cap"
+    default: "2"
   model-timeout-seconds:
     description: "Wall-clock limit for the model run; claude is killed past it and the run counts as failed"
     default: "900"
