@@ -5,8 +5,8 @@
 #   claude-review-protected.sh, and is empty or absent when it touches none)
 # Env: CR_BLOCK_SEVERITY (blocking | suggestion | nit), CR_ROUND and CR_HEAD_SHA (the heading; set
 #   by the post step), CR_CREDENTIAL_PATTERN (the reviewer's own credential shape, a regex: any match
-#   rejects the review; default: the backend manifest's credential_pattern, see cr_backend; empty: no
-#   such check), CR_REDACT_PATTERNS (extra
+#   rejects the review; default: the backend manifest's credential_pattern, see cr_backend, also when
+#   set but empty), CR_REDACT_PATTERNS (extra
 #   regexes, one per line, replaced with [redacted] on top of the built-in token shapes).
 #
 # Input: review.json schema_version 2 (claude-review-prompt.sh REVIEW_SCHEMA plus the version the
