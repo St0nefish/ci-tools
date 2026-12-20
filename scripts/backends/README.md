@@ -44,7 +44,7 @@ Neither may come from the pull request: both are trusted runner configuration.
 | `enforces` | the confinement the adapter guarantees; it must list every capability in `CR_BACKEND_CAPS` (`claude-review-lib.sh`) or the backend is refused |
 | `delegation_hint` | how the prompt names the child reviewers (`give parts of it to <hint>`) |
 | `envcheck` | optional runner check beside the adapter, run by `claude-review-envcheck.sh` |
-| `credential_pattern` | optional regex of the backend's own credential: a review that contains it is rejected by `claude-review-validate.sh` (unless `CR_CREDENTIAL_PATTERN` is set) |
+| `credential_pattern` | optional regex of the backend's own credential: a review that contains it is rejected by `claude-review-validate.sh` (unless `CR_CREDENTIAL_PATTERN` is set and non-empty) |
 
 ## Invocation
 

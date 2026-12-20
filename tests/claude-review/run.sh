@@ -312,6 +312,7 @@ rv "...split by a zero-width character" bad "$(rev '.summary = "sk-ant-\u200boat
 no "validate: a custom credential pattern rejects its shape" out_of "$(rev '.summary = "tok xyz-123456"')" 'CR_CREDENTIAL_PATTERN=xyz-[0-9]{6}'
 ok "validate: ...and is the only hard reject then" out_of "$(rev '.summary = "tok xyz-12345"')" 'CR_CREDENTIAL_PATTERN=xyz-[0-9]{6}'
 no "validate: a credential pattern that is not a regex fails" out_of "$(rev)" 'CR_CREDENTIAL_PATTERN=('
+no "validate: an empty credential pattern keeps the backend's (sk-ant-) pattern" out_of "$(rev '.summary = "key sk-ant-oat01-abcdefghijklmnop"')" 'CR_CREDENTIAL_PATTERN='
 TOKENS=("ghp_$(x 36 a)" "github_pat_$(x 40 B)" "glpat-$(x 20 c)" "AKIA$(x 16 D)" "xoxb-$(x 20 1)" "sk-proj-$(x 30 e)" "AIza$(x 35 f)" "npm_$(x 36 g)" "eyJ$(x 12 h).eyJ$(x 12 i).$(x 12 j)" '-----BEGIN OPENSSH PRIVATE KEY-----')
 for t in "${TOKENS[@]}"; do
   tj=$(jq -Rn --arg t "$t" '$t')

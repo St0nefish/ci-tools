@@ -59,7 +59,9 @@ round=${CR_ROUND:-}
 [[ "$round" =~ ^[0-9]{1,6}$ ]] || round=""
 head=${CR_HEAD_SHA:-}
 [[ "$head" =~ ^[0-9a-f]{7,64}$ ]] || head=""
-if [[ -n "${CR_CREDENTIAL_PATTERN+x}" ]]; then
+# set and non-empty overrides; empty or unset is the backend manifest's pattern (an empty value never
+# turns the check off)
+if [[ -n "${CR_CREDENTIAL_PATTERN:-}" ]]; then
   cred=$CR_CREDENTIAL_PATTERN
 else
   cr_backend || err "$cr_backend_error"
