@@ -1,0 +1,251 @@
+name: Agent review
+description: >-
+  Reviews a pull request with a model CLI (the backend; default `claude`, i.e. `claude -p` on the
+  owner's Claude subscription) and posts the result as a review by a dedicated reviewer account, on
+  GitHub Actions or Gitea Actions. Run it from a
+  `pull_request_target` workflow on the `labeled` event (the base branch's workflow definition,
+  so a PR cannot edit the workflow that holds the tokens). It refuses to spend unless the
+  labeller, and for bots the PR author, are on the allow-lists. The model step reads only files
+  fetched into an empty scratch directory and never sees the forge token. Read the README before
+  using it: it bills the backend's account.
+
+inputs:
+  allowed-labelers:
+    description: "REQUIRED, no default. Logins (whitespace or comma separated) whose review label (the label input) may start a review"
+    required: true
+  allowed-authors:
+    description: "REQUIRED, no default. PR authors a labeller outside any-author-labelers may request reviews for (e.g. the bot that opens its own PRs)"
+    required: true
+  any-author-labelers:
+    description: "Labellers in allowed-labelers who may request a review of any PR (the owner opting in a friend's PR); empty means none"
+    default: ""
+  allowed-head-prefix:
+    description: "When set, the PR head branch must start with it (e.g. hermes/)"
+    default: ""
+  label:
+    description: "The label that requests a review"
+    default: claude-review
+  reviewer:
+    description: "Login of the reviewer account that owns reviewer-token; only its earlier reviews count as markers for re-review"
+    required: true
+  reviewer-token:
+    description: "Token of the dedicated reviewer account (read the PR, post reviews and statuses). Never given to the model step"
+    required: true
+  backend:
+    description: "The review backend (scripts/backends/<name>.sh): claude"
+    default: claude
+  backend-token:
+    description: "The backend's credential (claude: the subscription token from `claude setup-token`). Given only to the model step. Set this or claude-oauth-token, not both"
+    default: ""
+  claude-oauth-token:
+    description: "DEPRECATED: the old name of backend-token, still accepted (not together with backend-token)"
+    default: ""
+  model:
+    description: "Model for the review; must match the backend's model pattern (claude: an alias such as sonnet, opus, haiku, fable, or a claude-* id). Empty: the backend's default (claude: claude-sonnet-5-5)"
+    default: ""
+  fallback-model:
+    description: "Optional: models (comma separated; claude takes up to 3) the CLI falls back to when the main model is busy or unavailable"
+    default: ""
+  effort:
+    description: "Optional effort level: low, medium, high, xhigh or max. Empty leaves the CLI default"
+    default: ""
+  child-agents:
+    description: "Off by default (0, no Task tool). Above 0 the model may hand parts of a large change to read-only review-part child agents, at most this many in parallel (0..8); the prompt states that limit, nothing enforces it, and max-budget-usd bounds what children spend"
+    default: "0"
+  child-agent-model:
+    description: "Model for the child agents: inherit (the main model) or a model of the backend; forced on every child, a call cannot choose another"
+    default: inherit
+  block-severity:
+    description: "The lowest finding severity that blocks (forces request_changes): blocking, suggestion or nit"
+    default: blocking
+  focus-paths:
+    description: "Optional path globs (whitespace or comma separated, at most 20) the review should concentrate on"
+    default: ""
+  ignore-paths:
+    description: "Optional path globs (at most 20) the review should not report findings in (generated code, vendored files)"
+    default: ""
+  extra-prompt:
+    description: "Optional one-line instruction (at most 500 characters) added to the prompt as the highest-priority guidance"
+    default: ""
+  guidance-file:
+    description: "Optional operator guidance: path to a trusted Markdown file on the runner (at most 8 KiB). Never a file from the PR head checkout"
+    default: ""
+  repo-guidance:
+    description: "Repository guidance paths, read from the BASE branch through the forge API (first that exists wins). auto: .github/agent-review.md then .github/claude-review.md (Gitea: the .gitea/ name of each first); empty: off. These paths are always protected"
+    default: auto
+  max-rounds:
+    description: "Refuse to review a PR more than this many times"
+    default: "3"
+  max-diff-bytes:
+    description: "Fail without spending when the PR diff is larger than this"
+    default: "300000"
+  max-turns:
+    description: "Turn limit for the model run"
+    default: "12"
+  max-budget-usd:
+    description: "Spend cap for one model run in USD (claude: --max-budget-usd; the CLI can pass it by up to one turn of every agent running in parallel; child agents' spend counts). Empty means no cap; a backend that cannot enforce a cap refuses to run with one"
+    default: "2"
+  model-timeout-seconds:
+    description: "Wall-clock limit for the model run; the model is killed past it and the run counts as failed"
+    default: "900"
+  pr-text-withheld:
+    description: "true when the caller blanks the PR title and description before the model step on purpose: the prompt then says so, and missing tests or a missing description alone do not turn an approve into a comment"
+    default: "false"
+  protected-paths:
+    description: "Path prefixes (whitespace or comma separated) a PR may not touch and still be APPROVED by the model: such a PR gets a COMMENT. Empty disables the check"
+    default: ".github/ .gitea/"
+  forge:
+    description: "github, gitea, or auto (Gitea Actions sets GITEA_ACTIONS)"
+    default: auto
+  marker-prefix:
+    description: "The marker this action writes on its reviews and failure notices, and its commit status context: claude-review (the default during the rename) or agent-review. Both are always read"
+    default: claude-review
+
+outputs:
+  reviewed:
+    description: "true when a review was posted (false when the head moved during the review, or the run failed)"
+    value: ${{ steps.post.outputs.posted == 'true' }}
+  round:
+    description: "The review round (1 for the first review of a PR)"
+    value: ${{ steps.fetch.outputs.round }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check the inputs
+      shell: bash
+      env:
+        HAS_NEW: ${{ inputs.backend-token != '' }}
+        HAS_OLD: ${{ inputs.claude-oauth-token != '' }}
+      run: |
+        if [[ "$HAS_NEW" == true && "$HAS_OLD" == true ]]; then
+          echo "::error::agent-review: set backend-token or claude-oauth-token, not both" >&2
+          exit 1
+        elif [[ "$HAS_NEW" != true && "$HAS_OLD" != true ]]; then
+          echo "::error::agent-review: backend-token is required" >&2
+          exit 1
+        elif [[ "$HAS_OLD" == true ]]; then
+          echo "::warning::agent-review: the claude-oauth-token input is deprecated; use backend-token"
+        fi
+
+    - name: Spend gate
+      id: gate
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        CR_FORGE: ${{ inputs.forge }}
+        CR_SENDER: ${{ github.event.sender.login }}
+        CR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        CR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        CR_EVENT_LABEL: ${{ github.event.label.name }}
+        CR_EVENT_ACTION: ${{ github.event.action }}
+        CR_EVENT_ADDED_LABELS: ${{ join(github.event.changes.added_labels.*.name, ',') }}
+        CR_LABEL: ${{ inputs.label }}
+        CR_ALLOWED_LABELERS: ${{ inputs.allowed-labelers }}
+        CR_ALLOWED_AUTHORS: ${{ inputs.allowed-authors }}
+        CR_ANY_AUTHOR_LABELERS: ${{ inputs.any-author-labelers }}
+        CR_ALLOWED_HEAD_PREFIX: ${{ inputs.allowed-head-prefix }}
+      run: '"${ACTION_PATH}/../../scripts/agent-review-gate.sh"'
+
+    - name: Check the runner for the backend
+      if: steps.gate.outputs.run == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        CR_BACKEND: ${{ inputs.backend }}
+      run: '"${ACTION_PATH}/../../scripts/agent-review-envcheck.sh"'
+
+    - name: Fetch the PR into a scratch directory
+      id: fetch
+      if: steps.gate.outputs.run == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        CR_FORGE: ${{ steps.gate.outputs.forge }}
+        CR_API: ${{ github.api_url }}
+        CR_SERVER: ${{ github.server_url }}
+        CR_REPO: ${{ github.repository }}
+        CR_PR: ${{ github.event.pull_request.number }}
+        CR_TOKEN: ${{ inputs.reviewer-token }}
+        CR_REVIEWER: ${{ inputs.reviewer }}
+        CR_MAX_ROUNDS: ${{ inputs.max-rounds }}
+        CR_MAX_DIFF_BYTES: ${{ inputs.max-diff-bytes }}
+        CR_REPO_GUIDANCE: ${{ inputs.repo-guidance }}
+      run: '"${ACTION_PATH}/../../scripts/agent-review-fetch.sh"'
+
+    - name: Review with the backend
+      id: model
+      if: steps.gate.outputs.run == 'true' && steps.fetch.outputs.proceed == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        CR_DIR: ${{ steps.fetch.outputs.dir }}
+        CR_BACKEND: ${{ inputs.backend }}
+        CR_BACKEND_TOKEN: ${{ inputs.backend-token || inputs.claude-oauth-token }}
+        CR_MODEL: ${{ inputs.model }}
+        CR_MAX_TURNS: ${{ inputs.max-turns }}
+        CR_MAX_BUDGET_USD: ${{ inputs.max-budget-usd }}
+        CR_TIMEOUT: ${{ inputs.model-timeout-seconds }}
+        CR_PR_TEXT_WITHHELD: ${{ inputs.pr-text-withheld }}
+        CR_FALLBACK_MODEL: ${{ inputs.fallback-model }}
+        CR_EFFORT: ${{ inputs.effort }}
+        CR_CHILD_AGENTS: ${{ inputs.child-agents }}
+        CR_CHILD_AGENT_MODEL: ${{ inputs.child-agent-model }}
+        CR_BLOCK_SEVERITY: ${{ inputs.block-severity }}
+        CR_FOCUS_PATHS: ${{ inputs.focus-paths }}
+        CR_IGNORE_PATHS: ${{ inputs.ignore-paths }}
+        CR_EXTRA_PROMPT: ${{ inputs.extra-prompt }}
+        CR_GUIDANCE_FILE: ${{ inputs.guidance-file }}
+      run: '"${ACTION_PATH}/../../scripts/agent-review-model.sh"'
+
+    - name: Validate and post the review
+      id: post
+      if: steps.gate.outputs.run == 'true' && steps.fetch.outputs.proceed == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        CR_FORGE: ${{ steps.gate.outputs.forge }}
+        CR_API: ${{ github.api_url }}
+        CR_SERVER: ${{ github.server_url }}
+        CR_REPO: ${{ github.repository }}
+        CR_PR: ${{ github.event.pull_request.number }}
+        CR_TOKEN: ${{ inputs.reviewer-token }}
+        CR_DIR: ${{ steps.fetch.outputs.dir }}
+        CR_HEAD_SHA: ${{ steps.fetch.outputs.head-sha }}
+        CR_ROUND: ${{ steps.fetch.outputs.round }}
+        CR_REVIEWER: ${{ inputs.reviewer }}
+        CR_PROTECTED_PATHS: ${{ inputs.protected-paths }}
+        CR_REPO_GUIDANCE: ${{ inputs.repo-guidance }}
+        CR_BLOCK_SEVERITY: ${{ inputs.block-severity }}
+        CR_BACKEND: ${{ inputs.backend }}
+        CR_MARKER_PREFIX: ${{ inputs.marker-prefix }}
+      run: '"${ACTION_PATH}/../../scripts/agent-review-post.sh"'
+
+    # A run that failed after the fetch says so on the PR. When it spent (the model or the post
+    # step failed) the notice carries a marker that counts toward max-rounds; a model step that was
+    # refused before the model started (exit 64, refused=true) spent nothing and is not counted.
+    - name: Post a failure notice
+      if: failure() && steps.gate.outputs.run == 'true' && steps.fetch.outputs.round != ''
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        CR_FORGE: ${{ steps.gate.outputs.forge }}
+        CR_API: ${{ github.api_url }}
+        CR_SERVER: ${{ github.server_url }}
+        CR_REPO: ${{ github.repository }}
+        CR_PR: ${{ github.event.pull_request.number }}
+        CR_TOKEN: ${{ inputs.reviewer-token }}
+        CR_HEAD_SHA: ${{ steps.fetch.outputs.head-sha }}
+        CR_ROUND: ${{ steps.fetch.outputs.round }}
+        CR_COUNTED: ${{ (steps.model.outcome == 'failure' && steps.model.outputs.refused != 'true') || steps.post.outcome == 'failure' }}
+        CR_REASON: ${{ (steps.model.outputs.refused == 'true' && 'the review backend refused the run before it started (check the reviewer settings)') || (steps.model.outcome == 'failure' && 'the model run failed or timed out') || (steps.post.outcome == 'failure' && 'the review could not be validated or posted') || steps.fetch.outputs.fail-reason || 'the pull request could not be fetched' }}
+        CR_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        CR_MARKER_PREFIX: ${{ inputs.marker-prefix }}
+      run: '"${ACTION_PATH}/../../scripts/agent-review-fail.sh"'
+
+    - name: Remove the scratch directory
+      if: always() && steps.fetch.outputs.dir != ''
+      shell: bash
+      env:
+        CR_DIR: ${{ steps.fetch.outputs.dir }}
+      run: rm -rf -- "$CR_DIR"

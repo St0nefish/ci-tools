@@ -14,19 +14,33 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: shellcheck
-        run: shellcheck scripts/*.sh scripts/backends/*.sh tests/fixture/*.sh tests/claude-review/run.sh tests/claude-review/backends/stub.sh tests/claude-review/probe-confinement.sh tests/claude-review/probe-surface.sh tests/claude-review/stub/curl tests/merge-gate/run.sh
+        run: shellcheck scripts/*.sh scripts/backends/*.sh tests/fixture/*.sh tests/agent-review/run.sh tests/agent-review/backends/stub.sh tests/agent-review/probe-confinement.sh tests/agent-review/probe-surface.sh tests/agent-review/stub/curl tests/merge-gate/run.sh
       - name: actionlint
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color
 
-  # Unit tests for actions/claude-review: spend gate, diff mapping for both forges, review
-  # validation, posting, fetch and the model step's isolation. No network, no model.
+  # Unit tests for actions/agent-review: spend gate, diff mapping for both forges, review
+  # validation, posting, fetch and the model step's isolation. No network, no model. The job keeps
+  # its old id (claude-review): branch protection may require it by that name.
   claude-review:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: bash tests/claude-review/run.sh
+      - run: bash tests/agent-review/run.sh
       - name: The action loads and its gate skips an event that is not a label request
         id: skip
+        uses: ./actions/agent-review
+        with:
+          allowed-labelers: nobody
+          allowed-authors: nobody
+          reviewer: nobody
+          reviewer-token: unused
+          backend-token: unused
+      - name: Nothing was reviewed
+        env:
+          REVIEWED: ${{ steps.skip.outputs.reviewed }}
+        run: '[[ "$REVIEWED" != true ]]'
+      - name: The old action path and input name still load and skip
+        id: skip-old
         uses: ./actions/claude-review
         with:
           allowed-labelers: nobody
@@ -34,9 +48,9 @@ jobs:
           reviewer: nobody
           reviewer-token: unused
           claude-oauth-token: unused
-      - name: Nothing was reviewed
+      - name: Nothing was reviewed through the old path
         env:
-          REVIEWED: ${{ steps.skip.outputs.reviewed }}
+          REVIEWED: ${{ steps.skip-old.outputs.reviewed }}
         run: '[[ "$REVIEWED" != true ]]'
 
   # Unit tests for actions/merge-gate (class decision, both forges' payload shapes), then a dry run

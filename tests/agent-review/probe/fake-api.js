@@ -1,4 +1,4 @@
-// Offline stand-in for the model API and an HTTPS proxy, for tests/claude-review/probe-surface.sh.
+// Offline stand-in for the model API and an HTTPS proxy, for tests/agent-review/probe-surface.sh.
 // Never contacts anything. Env: OUT (directory for the logs), SCENARIO (JSON file: the tool calls
 // the "model" makes on its first turn; "@HOME@" in a string is replaced with the scratch HOME the
 // shim recorded in $OUT/home-path).

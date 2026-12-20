@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The claude backend: one `claude -p` (Claude Code) on the owner's subscription, run by the model step
-# (claude-review-model.sh) as `claude.sh <request.json>` from the scratch dir, in a clean environment,
+# (agent-review-model.sh) as `claude.sh <request.json>` from the scratch dir, in a clean environment,
 # with the subscription token on stdin. The contract is in scripts/backends/README.md.
 #
 # The box (see the README, "What the model can do"): built-in tools limited with --tools to Read and
