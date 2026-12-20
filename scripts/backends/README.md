@@ -1,6 +1,6 @@
 # Review backends
 
-The model step (`scripts/claude-review-model.sh`) is backend-neutral: it validates the reviewer
+The model step (`scripts/agent-review-model.sh`) is backend-neutral: it validates the reviewer
 settings, builds the review request and hands it to a **backend adapter** that runs one model over
 the scratch directory. Everything specific to one CLI or vendor (its flags, its sandbox settings, its
 environment switches, its output format) lives in the adapter. A second backend needs an adapter and
@@ -41,10 +41,10 @@ Neither may come from the pull request: both are trusted runner configuration.
 | `supports.budget_usd`, `supports.effort` | a configured value the backend cannot honour is refused (exit 64), never dropped |
 | `supports.fallback_models` | how many fallback models it takes (0: none) |
 | `supports.json_schema` | `native` (the CLI enforces the schema) or `extract` (the adapter pulls the JSON object out of the final answer); the core checks the result either way |
-| `enforces` | the confinement the adapter guarantees; it must list every capability in `CR_BACKEND_CAPS` (`claude-review-lib.sh`) or the backend is refused |
+| `enforces` | the confinement the adapter guarantees; it must list every capability in `CR_BACKEND_CAPS` (`agent-review-lib.sh`) or the backend is refused |
 | `delegation_hint` | how the prompt names the child reviewers (`give parts of it to <hint>`) |
-| `envcheck` | optional runner check beside the adapter, run by `claude-review-envcheck.sh` |
-| `credential_pattern` | optional regex of the backend's own credential: a review that contains it is rejected by `claude-review-validate.sh` (unless `CR_CREDENTIAL_PATTERN` is set and non-empty) |
+| `envcheck` | optional runner check beside the adapter, run by `agent-review-envcheck.sh` |
+| `credential_pattern` | optional regex of the backend's own credential: a review that contains it is rejected by `agent-review-validate.sh` (unless `CR_CREDENTIAL_PATTERN` is set and non-empty) |
 
 ## Invocation
 
@@ -87,6 +87,6 @@ process (the model step adds an outer bound two minutes later).
    `CR_BACKEND_ADAPTER`).
 2. Enforce every capability in `enforces` natively, or wrap the CLI in an OS-level layer that does;
    otherwise exit 64.
-3. Pass the live confinement probes (`tests/claude-review/probe-*.sh`) adapted to the CLI.
+3. Pass the live confinement probes (`tests/agent-review/probe-*.sh`) adapted to the CLI.
 
-`tests/claude-review/backends/stub.sh` is a working example with no model.
+`tests/agent-review/backends/stub.sh` is a working example with no model.

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2329 # the helpers and the EXIT trap run through check() and trap
 # LIVE probe, not part of the unit tests, but free and offline: runs the REAL installed `claude` with
-# exactly the flags, settings and environment claude-review-model.sh gives it, against a scripted
-# fake model API on 127.0.0.1 (tests/claude-review/probe/fake-api.js), and checks what the CLI
+# exactly the flags, settings and environment agent-review-model.sh gives it, against a scripted
+# fake model API on 127.0.0.1 (tests/agent-review/probe/fake-api.js), and checks what the CLI
 # actually sends and does. Nothing reaches the network: the fake API answers every request, and an
 # HTTPS proxy on 127.0.0.1 logs and refuses any other connection the CLI tries. Run it after
 # upgrading Claude Code and before trusting a new runner image (needs node and jq):
 #
-#   bash tests/claude-review/probe-surface.sh            (CR_CLAUDE_BIN: the claude binary to probe;
+#   bash tests/agent-review/probe-surface.sh            (CR_CLAUDE_BIN: the claude binary to probe;
 #                                                         PROBE_KEEP: a directory to copy the logs to)
 #
 # Two runs, both from a scratch dir seeded with planted project config (CLAUDE.md, .claude/ settings
@@ -119,7 +119,7 @@ exit \$rc
 EOF
   chmod +x "$out/shim"
   if ! env CR_DIR="$dir" CR_CLAUDE_BIN="$out/shim" CLAUDE_CODE_OAUTH_TOKEN=probe-dummy-token CR_TIMEOUT=120 "$@" \
-    bash "$S/claude-review-model.sh" >"$out/model.log" 2>&1; then
+    bash "$S/agent-review-model.sh" >"$out/model.log" 2>&1; then
     cat "$out/model.log" >&2
     echo "INCONCLUSIVE: the model step failed ($name)" >&2
     exit 2

@@ -9,7 +9,7 @@ set -uo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 G=$root/scripts/merge-gate.sh
-stub=$root/tests/claude-review/stub
+stub=$root/tests/agent-review/stub
 tmp=$(mktemp -d)
 trap 'rm -rf -- "${tmp:?}"' EXIT
 fails=0
@@ -389,7 +389,7 @@ ok "outside: CR_OUTPUT_FILE receives the outputs" grep -qx "state=success" "$of"
 no "outside: forge auto with no Actions variables fails instead of guessing" gate CR_FORGE=auto
 ok "outside: forge auto inside GitHub Actions works" state_is success CR_FORGE=auto GITHUB_ACTIONS=true
 ok "outside: an output value cannot smuggle in a second line" bash -c '
-  source "$1/scripts/claude-review-lib.sh"; GITHUB_OUTPUT=$2 cr_out description $"a\nstate=success"; [[ "$(wc -l <"$2")" -eq 1 ]]' _ "$root" "$(mktemp -p "$tmp")"
+  source "$1/scripts/agent-review-lib.sh"; GITHUB_OUTPUT=$2 cr_out description $"a\nstate=success"; [[ "$(wc -l <"$2")" -eq 1 ]]' _ "$root" "$(mktemp -p "$tmp")"
 
 echo "${count} checks, ${fails} failed"
 ((fails == 0))

@@ -13,7 +13,7 @@ for f in /etc/claude-code/managed-settings.json "${HOME:-/nonexistent}/.claude/s
   fi
 done
 if ((${#bad[@]})); then
-  echo "::error::claude-review: API credentials present on the runner (${bad[*]}); claude -p would bill the API instead of the subscription" >&2
+  echo "::error::agent-review: API credentials present on the runner (${bad[*]}); claude -p would bill the API instead of the subscription" >&2
   exit 1
 fi
 echo "no API credentials in the runner environment"

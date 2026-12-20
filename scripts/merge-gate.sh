@@ -14,8 +14,8 @@
 # Scope: the class comes from the PR author alone. Who pushed the head commit is not looked at (see
 # the README: use it only where nobody else has write access).
 set -euo pipefail
-# shellcheck source=scripts/claude-review-lib.sh
-source "$(dirname "${BASH_SOURCE[0]}")/claude-review-lib.sh"
+# shellcheck source=scripts/agent-review-lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/agent-review-lib.sh"
 here=$(dirname "${BASH_SOURCE[0]}")
 
 fail() { echo "::error::merge-gate: $1" >&2; exit 1; }
