@@ -1415,6 +1415,33 @@ ok "history: the record comes before the binding rules" bash -c 'a=$(grep -n -m1
 ok "history: a history file over 8 KiB is refused before spend" refused CR_HISTORY_FILE="$tmp/big-guidance.md"
 ok "history: a missing history file is refused before spend" refused CR_HISTORY_FILE=/nonexistent/h.md
 
+# ---------------------------------------------------------------- golden runs (the backend split changes nothing)
+# What the claude CLI gets, pinned: argv, environment, the scratch HOME's settings, the agent file and
+# the system prompt, with the paths of the private scratch files (different on every run) replaced by
+# <box-file> and the per-run variables (PATH, HOME, TMPDIR, PWD, OLDPWD, SHLVL, _) left out. Written by
+# CR_GOLDEN_WRITE=1 bash tests/claude-review/run.sh; change a fixture only with the box on purpose.
+golden() { # golden <name> [VAR=value...]: the run matches fixtures/golden-<name>.json
+  local name=$1 f=$T/fixtures/golden-$1.json
+  shift
+  box "$@" || return 1
+  jq -n --slurpfile a "$bd/argv.json" --rawfile e "$bd/env.txt" --rawfile sys "$bd/seen-system.txt" \
+    --slurpfile set "$bd/seen-home/.claude/settings.json" \
+    --slurpfile ag <(cat "$bd/seen-agents.json" 2>/dev/null || echo null) '
+    ($a[0]) as $v
+    | {argv: [range($v | length) as $i
+          | if $i > 0 and ($v[$i - 1] == "--system-prompt-file" or $v[$i - 1] == "--agents") then "<box-file>" else $v[$i] end],
+       env: ($e | split("\n") | map(select(length > 0 and (test("^(PATH|HOME|TMPDIR|PWD|OLDPWD|SHLVL|_)=") | not))) | sort),
+       settings: $set[0], agents: $ag[0], system: $sys}' >"$bd/golden.json" || return 1
+  if [[ -n "${CR_GOLDEN_WRITE:-}" ]]; then cp "$bd/golden.json" "$f"; fi
+  cmp "$f" "$bd/golden.json" || diff <(jq . "$f") <(jq . "$bd/golden.json") | head -20
+}
+ok "golden: the default run" golden default
+ok "golden: child agents" golden children CR_CHILD_AGENTS=3
+ok "golden: every setting" golden settings CR_MODEL=opus CR_FALLBACK_MODEL=sonnet,haiku CR_EFFORT=high CR_MAX_TURNS=20 \
+  CR_CHILD_AGENTS=2 CR_CHILD_AGENT_MODEL=claude-haiku-5-5 CR_MAX_BUDGET_USD=2.50 CR_BLOCK_SEVERITY=suggestion \
+  CR_FOCUS_PATHS='src/** lib/*.sh' CR_IGNORE_PATHS=vendor/** CR_PR_TEXT_WITHHELD=true
+box_bin=$tmp/argv-claude-older ok "golden: a CLI older than 2.1.351" golden older
+
 # ---------------------------------------------------------------- Action defaults
 A=$root/actions/claude-review/action.yml
 input_default() { awk -v k="  $1:" '$0 == k {f = 1; next} f && /^  [a-z]/ {exit} f && /^    default:/ {sub(/^    default: */, ""); gsub(/"/, ""); print; exit}' "$A"; }
