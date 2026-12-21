@@ -1,8 +1,8 @@
 version: 2
 
 updates:
-  # ci-tools' own workflows and composite actions pin third-party actions by tag
-  # (checkout, setup-buildx, login, build-push); this keeps those tags current.
+  # ci-tools' own workflows and composite actions pin third-party actions by commit SHA
+  # (checkout, setup-buildx, login, build-push), the tag in a trailing comment; this keeps them current.
   - package-ecosystem: github-actions
     directories:
       - /
