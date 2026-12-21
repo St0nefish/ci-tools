@@ -12,7 +12,7 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: shellcheck
         run: shellcheck scripts/*.sh scripts/backends/*.sh tests/fixture/*.sh tests/agent-review/run.sh tests/agent-review/backends/stub.sh tests/agent-review/probe-confinement.sh tests/agent-review/probe-surface.sh tests/agent-review/stub/curl tests/merge-gate/run.sh
       - name: actionlint
@@ -24,7 +24,7 @@ jobs:
   claude-review:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: bash tests/agent-review/run.sh
       - name: The action loads and its gate skips an event that is not a label request
         id: skip
@@ -63,7 +63,7 @@ jobs:
       checks: read
       statuses: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: bash tests/merge-gate/run.sh
       - name: Dry run on the live PR payloads
         if: github.event_name == 'pull_request'
@@ -91,7 +91,7 @@ jobs:
   bump-pins:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Move the older pins
         id: first
@@ -151,7 +151,7 @@ jobs:
       SRC_B_TREE: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
       SRC_KEY: fixture-inputs
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: tree
         run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >>"$GITHUB_OUTPUT"
 
