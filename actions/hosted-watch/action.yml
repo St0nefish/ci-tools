@@ -1,0 +1,65 @@
+name: Hosted Linux watch
+description: >-
+  Scans every repository of an owner for jobs on GitHub-hosted Linux runners, cancels the active
+  ones and alerts a webhook. Run it on a schedule, on a self-hosted runner, in a PRIVATE
+  repository: the log names every repository it finds something in. Read the README first.
+
+inputs:
+  owner:
+    description: "Account whose repositories are scanned"
+    default: ${{ github.repository_owner }}
+  token:
+    description: "Token that reads Actions and contents of every repository, and writes Actions to cancel"
+    required: true
+  can-cancel:
+    description: "false when the token has no Actions write: hits are alerted, nothing is cancelled"
+    default: "true"
+  webhook-url:
+    description: "Webhook that takes {\"text\": \"<markdown>\"} (matrix-hookshot does). Empty: a hit fails the job"
+    default: ""
+  dependabot:
+    description: "GitHub's own Dependabot update jobs on hosted Linux: cancel, report (alert only) or ignore"
+    default: cancel
+  mode:
+    description: "scan, dry-run (reads only: no cancel, no alert), or test (sends one labelled test alert)"
+    default: scan
+
+runs:
+  using: composite
+  steps:
+    - name: Restore what earlier runs examined
+      if: inputs.mode != 'test'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/hosted-watch.state
+        key: hosted-watch-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: hosted-watch-
+
+    - name: hosted-watch
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        HW_OWNER: ${{ inputs.owner }}
+        HW_TOKEN: ${{ inputs.token }}
+        HW_CAN_CANCEL: ${{ inputs.can-cancel }}
+        HW_DEPENDABOT: ${{ inputs.dependabot }}
+        HW_WEBHOOK_URL: ${{ inputs.webhook-url }}
+        HW_API: ${{ github.api_url }}
+        HW_STATE: ${{ runner.temp }}/hosted-watch.state
+        HW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        MODE: ${{ inputs.mode }}
+      run: |
+        case $MODE in
+          scan) args=() ;;
+          dry-run) args=(--dry-run) ;;
+          test) args=(--test-alert) ;;
+          *) echo "::error::unknown mode '${MODE}'"; exit 1 ;;
+        esac
+        "${ACTION_PATH}/../../scripts/hosted-watch.sh" "${args[@]}"
+
+    - name: Save what this run examined
+      if: always() && inputs.mode == 'scan'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/hosted-watch.state
+        key: hosted-watch-${{ github.run_id }}-${{ github.run_attempt }}

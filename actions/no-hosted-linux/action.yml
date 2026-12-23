@@ -1,0 +1,27 @@
+name: No GitHub-hosted Linux runners
+description: >-
+  Fails when a workflow or composite action in the checkout names a GitHub-hosted Linux runner
+  label (the ubuntu family, x64 or arm), in runs-on or anywhere else outside a comment. Hosted
+  macOS and Windows labels are allowed. Run it after actions/checkout, on a self-hosted runner.
+
+inputs:
+  path:
+    description: "Root of the checkout to scan"
+    default: "."
+
+runs:
+  using: composite
+  steps:
+    - name: no-hosted-linux
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        SCAN_ROOT: ${{ inputs.path }}
+      run: |
+        rc=0
+        out=$("${ACTION_PATH}/../../scripts/no-hosted-linux.sh" "$SCAN_ROOT") || rc=$?
+        if ((rc == 0)); then echo "ok: no GitHub-hosted Linux runner label"; exit 0; fi
+        while IFS=: read -r file line text; do
+          [[ -z "$file" ]] || echo "::error file=${file},line=${line}::GitHub-hosted Linux runner label, use self-hosted: ${text}"
+        done <<<"$out"
+        exit 1
