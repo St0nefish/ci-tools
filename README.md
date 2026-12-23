@@ -9,7 +9,7 @@ scripts next to it, so a pinned tag fixes both. Callers keep `runs-on`, `permiss
 | `actions/prepare-tree` | Checks out a commit, or a PR head merged onto a pinned base, asserts the tree hash and keeps the caller's scripts aside. |
 | `actions/image-build` | Builds one tree's image under `:build-tree-<tree>`, smoke-tests it with the caller's script, then tags `:tree-<tree>`. Reuses an existing tree image. `push: "false"` builds and smoke-tests locally and pushes nothing; `tag-tree: "false"` stops at `:build-tree-<tree>` for the caller to promote with `retag-image` (using its `promote-tags` output) after its own tests. `src-key` relabels an image already built from the same inputs (`:src-<key>`) instead of compiling. |
 | `actions/retag-image` | Gives a digest more tags and verifies each names it. |
-| `actions/image-arch` | Builds one trusted commit for a single platform (e.g. `linux/arm64` on a native runner), smoke-tests it, and gives it `sha-<commit>-<suffix>` plus suffixed extra tags. Never touches the main image tags. Reuses an existing build. |
+| `actions/image-arch` | Builds one trusted commit for a single platform (e.g. `linux/arm64` on a runner that can run it), smoke-tests it, and gives it `sha-<commit>-<suffix>` plus suffixed extra tags. Never touches the main image tags. Reuses an existing build. |
 | `actions/bump-pins` | For Gitea callers: moves the caller's ci-tools pins to the newest tag and opens a PR (see below). |
 | `actions/agent-review` | Reviews a PR with a model CLI backend (`claude -p` on the owner's subscription by default) when it is labelled, and posts it as a review by a reviewer account, on GitHub or Gitea. Spend-gated; see its README. `actions/claude-review` is its deprecated old path. |
 | `actions/merge-gate` | Posts the `merge-gate` commit status for a PR head SHA from the merge policy per author class (owner, bot, automation, other), so native auto-merge can be armed by anyone. See its README. |
@@ -44,7 +44,7 @@ on:
   workflow_dispatch:
 jobs:
   bump:
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
     steps:
       - uses: actions/checkout@v4
       - uses: https://github.com/St0nefish/ci-tools/actions/bump-pins@v0.7.1
