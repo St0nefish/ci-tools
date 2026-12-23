@@ -165,6 +165,10 @@ runs:
       id: build
       if: inputs.push == 'true' && steps.existing.outputs.digest == '' && steps.relabel.outputs.digest == ''
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      env:
+        # The record holds the full build trace, with the builder's network addresses, and
+        # artifacts of a public repo are public.
+        DOCKER_BUILD_RECORD_UPLOAD: "false"
       with:
         context: ${{ inputs.context }}
         file: ${{ inputs.file }}
@@ -235,6 +239,10 @@ runs:
       id: local
       if: inputs.push != 'true'
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      env:
+        # The record holds the full build trace, with the builder's network addresses, and
+        # artifacts of a public repo are public.
+        DOCKER_BUILD_RECORD_UPLOAD: "false"
       with:
         context: ${{ inputs.context }}
         file: ${{ inputs.file }}
