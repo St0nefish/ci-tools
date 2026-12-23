@@ -13,6 +13,8 @@ scripts next to it, so a pinned tag fixes both. Callers keep `runs-on`, `permiss
 | `actions/bump-pins` | For Gitea callers: moves the caller's ci-tools pins to the newest tag and opens a PR (see below). |
 | `actions/agent-review` | Reviews a PR with a model CLI backend (`claude -p` on the owner's subscription by default) when it is labelled, and posts it as a review by a reviewer account, on GitHub or Gitea. Spend-gated; see its README. `actions/claude-review` is its deprecated old path. |
 | `actions/merge-gate` | Posts the `merge-gate` commit status for a PR head SHA from the merge policy per author class (owner, bot, automation, other), so native auto-merge can be armed by anyone. See its README. |
+| `actions/no-hosted-linux` | Fails when a workflow or composite action in the checkout names a GitHub-hosted Linux runner label. |
+| `actions/hosted-watch` | Scheduled scan of every repository of an owner for jobs on GitHub-hosted Linux runners: cancels the active ones, alerts a webhook. See its README. |
 
 GitHub callers use `uses: St0nefish/ci-tools/actions/<name>@<tag>`; Gitea callers use
 `uses: https://github.com/St0nefish/ci-tools/actions/<name>@<tag>`. Pin an exact tag.
