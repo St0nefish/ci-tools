@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # the bash -c script is single-quoted on purpose
 # Tests for scripts/hosted-watch.sh against canned API answers. No network, and no hosted run is
 # ever started. Run: bash tests/hosted-watch/run.sh
 set -uo pipefail
