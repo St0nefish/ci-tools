@@ -1,6 +1,6 @@
 name: Image arch
 description: >-
-  Build one commit as a single-platform image (e.g. linux/arm64 on a native hosted runner),
+  Build one commit as a single-platform image (e.g. linux/arm64 on a runner that can run it),
   smoke-test it, and give it suffixed tags that never touch the main image's tags. Meant
   for trusted commits already on the default branch; the commit's checkout is the build
   context. An existing `:sha-<commit>-<suffix>` is reused, never rebuilt, and the tags
