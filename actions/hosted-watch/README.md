@@ -48,7 +48,13 @@ jobs:
 - `mode`: `scan`, `dry-run` (reads only) or `test` (one labelled test alert).
 - `dependabot`: GitHub starts Dependabot's own update jobs, on a hosted Linux runner unless the
   repository setting "Runner type" is "Labeled runner" (private repositories only). `cancel`
-  (default), `report` or `ignore`.
+  (default), `report` or `ignore`. Applies to private repositories (where a hosted Dependabot job
+  means the self-hosted setting broke) and, with `dependabot-public: policy`, to public ones.
+- `dependabot-public`: `exclude` (default) or `policy`. A run whose path is
+  `dynamic/dependabot/dependabot-updates` in a repository whose `private` flag is false is GitHub's
+  managed updater in a public repository, where GitHub allows no self-hosted runner. It is logged
+  ("excluded: GitHub-managed Dependabot, public repo", also in the job summary), never alerted or
+  cancelled. Matched on the run's path and the repository's flag, both set by GitHub.
 
 Runs already examined are kept in the Actions cache; losing it costs one full scan and may repeat
 alerts from the last day.

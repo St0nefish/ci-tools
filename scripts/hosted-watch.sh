@@ -7,6 +7,8 @@
 #   --test-alert  send one labelled test alert and stop
 # Env: HW_OWNER, HW_TOKEN, HW_WEBHOOK_URL (secret; empty: log only), HW_CAN_CANCEL (true|false),
 #      HW_DEPENDABOT (cancel|report|ignore: GitHub's own Dependabot update jobs),
+#      HW_DEPENDABOT_PUBLIC (exclude|policy: exclude them, only in PUBLIC repositories, from alert
+#        and cancel; "policy" treats them like HW_DEPENDABOT says. Default exclude),
 #      HW_STATE (file kept between runs), HW_API, HW_LOOKBACK_HOURS, HW_NOW (tests).
 # Exit: 0 clean, or everything found was reported; 1 a scan, cancel or alert failed.
 set -euo pipefail
@@ -27,6 +29,8 @@ owner=${HW_OWNER:?HW_OWNER is required}
 api=${HW_API:-https://api.github.com}
 can_cancel=${HW_CAN_CANCEL:-true}
 dependabot=${HW_DEPENDABOT:-cancel}
+dependabot_public=${HW_DEPENDABOT_PUBLIC:-exclude}
+[[ "$dependabot_public" =~ ^(exclude|policy)$ ]] || { echo "HW_DEPENDABOT_PUBLIC: '$dependabot_public' is not exclude or policy" >&2; exit 2; }
 [[ "$dependabot" =~ ^(cancel|report|ignore)$ ]] || { echo "HW_DEPENDABOT: '$dependabot' is not cancel, report or ignore" >&2; exit 2; }
 now=${HW_NOW:-$(date +%s)}
 lookback=$((${HW_LOOKBACK_HOURS:-24} * 3600))
@@ -139,8 +143,10 @@ list_runs() { # list_runs <repo>: "<repo> <id> <attempt> <status> <kind>" lines 
     while :; do
       get "repos/$owner/$repo/actions/runs?$q&per_page=100&page=$page" >"$tmp/repo/$repo.page" ||
         { fail "$repo: cannot list runs ($q)"; return 0; }
-      jq -r --arg r "$repo" '.workflow_runs[] | [$r, .id, .run_attempt, .status,
-        (if (.path // "") | startswith("dynamic/dependabot/") then "dependabot" else "workflow" end)] | join(" ")' \
+      jq -r --arg r "$repo" --arg pub "$dependabot_public" '.workflow_runs[] | [$r, .id, .run_attempt, .status,
+        (if (.path // "") | startswith("dynamic/dependabot/")
+         then (if .repository.private == false and $pub == "exclude" then "dependabot-public" else "dependabot" end)
+         else "workflow" end)] | join(" ")' \
         "$tmp/repo/$repo.page" >>"$tmp/repo/$repo.runs" || { fail "$repo: bad run list ($q)"; return 0; }
       n=$(jq '.workflow_runs | length' "$tmp/repo/$repo.page")
       ((n == 100 && page < 10)) || break
@@ -186,12 +192,28 @@ scan_jobs() { # scan_jobs <repo> <id> <attempt> <status>
 }
 while read -r repo id attempt status kind; do
   # Dependabot update jobs come from GitHub, not from a workflow file, so no edit moves them.
-  [[ "$kind" != dependabot || "$dependabot" != ignore ]] || continue
+  [[ "$kind" != dependabot* || "$dependabot" != ignore ]] || continue
   throttle
   scan_jobs "$repo" "$id" "$attempt" "$status" &
 done <"$tmp/todo"
 wait
-find "$tmp/repo" -name '*.hits' -exec cat {} + | sort -u >"$tmp/hits"
+find "$tmp/repo" -name '*.hits' -exec cat {} + | sort -u >"$tmp/hits.all"
+# GitHub's managed Dependabot updater in a public repository (the run's own path and the repo's
+# private flag, both set by GitHub): GitHub offers no self-hosted runner there. Logged, never
+# alerted or cancelled. The same job in a private repository stays a hit.
+awk '$5 == "dependabot-public" { print $1 "\t" $2 }' "$tmp/todo" >"$tmp/excluded.runs"
+awk -F'\t' -v ex="$tmp/hits.excluded" 'FILENAME == ARGV[1] { x[$1 "\t" $2]; next } (($1 "\t" $2) in x) { print > ex; next } { print }' \
+  "$tmp/excluded.runs" "$tmp/hits.all" >"$tmp/hits"
+: >>"$tmp/hits.excluded"
+excluded_note="excluded: GitHub-managed Dependabot, public repo"
+if [[ -s "$tmp/hits.excluded" ]]; then
+  jq -rRn --arg note "$excluded_note" '[inputs | split("\t") | {repo: .[0], run: .[1], url: .[6]}] | unique_by([.repo, .run])[]
+    | "\($note): \(.repo) run \(.run) \(.url)"' "$tmp/hits.excluded" >"$tmp/excluded.log"
+  cat "$tmp/excluded.log"
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    { echo "### $excluded_note"; sed 's/^/- /' "$tmp/excluded.log"; } >>"$GITHUB_STEP_SUMMARY"
+  fi
+fi
 
 # --- 4. Decide, cancel, collect the alert lines.
 : >"$tmp/lines"; : >"$tmp/newkeys"
