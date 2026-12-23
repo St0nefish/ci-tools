@@ -167,6 +167,12 @@ jobs:
     services:
       registry:
         image: registry:2
+        # The runner prints a service's container log at job end. The registry logs client
+        # addresses in it, in its error lines too, so keep no log at all.
+        env:
+          REGISTRY_LOG_ACCESSLOG_DISABLED: "true"
+          REGISTRY_LOG_LEVEL: error
+        options: --log-driver none
         ports:
           - 5000:5000
     env:
