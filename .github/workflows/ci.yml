@@ -14,19 +14,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Hosted Linux minutes are billed: every Linux job runs on a self-hosted runner. The
-      # bracket keeps the pattern from matching this line.
+      # Hosted Linux minutes are billed: every Linux job runs on a self-hosted runner.
       - name: no-hosted-linux
-        run: |
-          if grep -rn 'ubuntu[-]' .github/workflows; then
-            echo "::error::a workflow names a GitHub-hosted Linux runner; use self-hosted"
-            exit 1
-          fi
+        uses: ./actions/no-hosted-linux
 
       - name: Install shellcheck
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
       - name: shellcheck
-        run: shellcheck scripts/*.sh scripts/backends/*.sh tests/fixture/*.sh tests/agent-review/run.sh tests/agent-review/backends/stub.sh tests/agent-review/probe-confinement.sh tests/agent-review/probe-surface.sh tests/agent-review/stub/curl tests/merge-gate/run.sh
+        run: shellcheck scripts/*.sh scripts/backends/*.sh tests/fixture/*.sh tests/agent-review/run.sh tests/agent-review/backends/stub.sh tests/agent-review/probe-confinement.sh tests/agent-review/probe-surface.sh tests/agent-review/stub/curl tests/merge-gate/run.sh tests/no-hosted-linux/run.sh tests/hosted-watch/run.sh
       - name: actionlint
         env:
           ACTIONLINT_VERSION: 1.7.12
@@ -76,6 +71,14 @@ jobs:
         env:
           REVIEWED: ${{ steps.skip-old.outputs.reviewed }}
         run: '[[ "$REVIEWED" != true ]]'
+
+  # Unit tests for actions/no-hosted-linux and actions/hosted-watch, on canned API answers.
+  hosted-linux:
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: bash tests/no-hosted-linux/run.sh
+      - run: bash tests/hosted-watch/run.sh
 
   # Unit tests for actions/merge-gate (class decision, both forges' payload shapes), then a dry run
   # of the action against this PR on the real GitHub API.
