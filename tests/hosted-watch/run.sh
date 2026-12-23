@@ -118,6 +118,42 @@ ok "dependabot: cancelled by default" run
 ok "dependabot: with the same call" grep -qx 'POST repos/o/app/actions/runs/1/cancel' "$F/calls.log"
 no "dependabot: an unknown policy is refused" env HW_DEPENDABOT=x "$S" --fixture "$F"
 
+# GitHub's managed Dependabot updater on hosted Linux: excluded in a PUBLIC repo, alerted in a PRIVATE one.
+dep() { # dep <name> <private true|false|null> <policy>: one hosted Dependabot run
+  new "$1"
+  graph "$(repo_node app false "$SELF")"
+  runs app "1" "" ""
+  job app 1 in_progress ubuntu-latest "GitHub Actions 9" "GitHub Actions"
+  for f in "$F"/*in_progress*; do
+    jq --argjson p "$2" '.workflow_runs[] |= (.path = "dynamic/dependabot/dependabot-updates" | .repository.private = $p)' "$f" >"$tmp/x" && mv "$tmp/x" "$f"
+  done
+  HW_DEPENDABOT=$3 GITHUB_STEP_SUMMARY=$F/summary "$S" --fixture "$F" >"$F/out" 2>&1
+}
+dep depub false cancel
+ok "dependabot public: exits 0" [ $? = 0 ]
+no "dependabot public: not cancelled" grep -q '^POST' "$F/calls.log"
+no "dependabot public: not alerted" grep -q ALERT "$F/calls.log"
+ok "dependabot public: logged" grep -q 'excluded: GitHub-managed Dependabot, public repo: app run 1' "$F/out"
+ok "dependabot public: logged in the job summary" grep -q 'excluded: GitHub-managed Dependabot, public repo' "$F/summary"
+ok "dependabot public: policy mode brings back the old rule" env HW_DEPENDABOT_PUBLIC=policy bash -c ': >"$HW_STATE"; "$1" --fixture "$2" && grep -qx "POST repos/o/app/actions/runs/1/cancel" "$2/calls.log"' _ "$S" "$F"
+dep deprivate true cancel
+ok "dependabot private: cancelled" grep -qx 'POST repos/o/app/actions/runs/1/cancel' "$F/calls.log"
+ok "dependabot private: alerted" grep -q 'ALERT' "$F/calls.log"
+no "dependabot private: not excluded" grep -q 'excluded:' "$F/out"
+dep deprivrep true report
+no "dependabot private, report: not cancelled" grep -q '^POST' "$F/calls.log"
+ok "dependabot private, report: alerted" grep -q 'left running (Dependabot)' "$F/calls.log"
+dep depunknown null cancel
+ok "dependabot, private flag missing: treated as private, alerted" grep -q ALERT "$F/calls.log"
+new plain
+graph "$(repo_node app false "$SELF")"
+runs app "1" "" ""
+job app 1 in_progress ubuntu-latest "GitHub Actions 9" "GitHub Actions"
+for f in "$F"/*in_progress*; do jq '.workflow_runs[] |= (.path = ".github/workflows/ci.yml" | .repository.private = false)' "$f" >"$tmp/x" && mv "$tmp/x" "$f"; done
+ok "other hosted job in a public repo: cancelled" run
+ok "other hosted job in a public repo: same call" grep -qx 'POST repos/o/app/actions/runs/1/cancel' "$F/calls.log"
+ok "other hosted job in a public repo: alerted" grep -q ALERT "$F/calls.log"
+
 new files
 graph "$(repo_node bad false "$HOSTED")" "$(repo_node off false "$HOSTED")" "$(repo_node old true "$HOSTED")" "$(repo_node good false "$SELF")"
 for r in bad off good; do runs "$r" "" "" ""; done # no answers for the archived repo: reading it would fail

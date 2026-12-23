@@ -20,6 +20,13 @@ inputs:
   dependabot:
     description: "GitHub's own Dependabot update jobs on hosted Linux: cancel, report (alert only) or ignore"
     default: cancel
+  dependabot-public:
+    description: >-
+      exclude (default): GitHub's managed Dependabot update jobs in PUBLIC repositories are logged
+      in the job summary, never alerted or cancelled (GitHub allows no self-hosted runner there).
+      policy: treat them like the dependabot input says. In private repositories the dependabot
+      input always applies.
+    default: exclude
   mode:
     description: "scan, dry-run (reads only: no cancel, no alert), or test (sends one labelled test alert)"
     default: scan
@@ -43,6 +50,7 @@ runs:
         HW_TOKEN: ${{ inputs.token }}
         HW_CAN_CANCEL: ${{ inputs.can-cancel }}
         HW_DEPENDABOT: ${{ inputs.dependabot }}
+        HW_DEPENDABOT_PUBLIC: ${{ inputs.dependabot-public }}
         HW_WEBHOOK_URL: ${{ inputs.webhook-url }}
         HW_API: ${{ github.api_url }}
         HW_STATE: ${{ runner.temp }}/hosted-watch.state
