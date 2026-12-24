@@ -4,7 +4,7 @@
 #   (normalized JSON on stdout; protected.txt lists the protected paths the PR touches, see
 #   agent-review-protected.sh, and is empty or absent when it touches none)
 # Env: CR_BLOCK_SEVERITY (blocking | suggestion | nit), CR_ROUND and CR_HEAD_SHA (the heading; set
-#   by the post step), CR_CREDENTIAL_PATTERN (the reviewer's own credential shape, a regex: any match
+#   by the post step), CR_PRIOR_FINDINGS_FILE, CR_CREDENTIAL_PATTERN (the reviewer's own credential shape, a regex: any match
 #   rejects the review; default: the backend manifest's credential_pattern, see cr_backend, also when
 #   set but empty), CR_REDACT_PATTERNS (extra
 #   regexes, one per line, replaced with [redacted] on top of the built-in token shapes).
@@ -21,13 +21,18 @@
 # The verdict is computed here, deterministically; model prose never decides it:
 #   request_changes  any finding at or above CR_BLOCK_SEVERITY        reason blocking_findings
 #                    security.status suspicious (even with no finding) reason security_suspicious
+#                    an earlier blocking finding marked present      reason earlier_finding_unfixed
 #   else comment     a protected path is touched                       reason protected_paths
 #                    coverage partial                                  reason partial_coverage
 #                    security.status needs_human                       reason security_needs_human
+#                    an earlier blocking finding not marked at all     reason earlier_finding_unaddressed
 #                    the model's own verdict is not approve, and no
 #                    other reason applies                              reason reviewer_withheld
 #   else approve.
 # The model's verdict is a cross-check: it can withhold an approve, never block or approve alone.
+#
+# Earlier findings: with CR_PRIOR_FINDINGS_FILE (see cr_prior_findings) the review also carries
+# "prior": [{id, status: fixed|present}], one per listed id. Unknown ids are ignored.
 #
 # Rendering: headings, labels, counts and the verdict line are fixed strings; model text appears
 # only in its sections and is made inert first: control and format characters (zero-width, soft
@@ -97,10 +102,15 @@ if [[ -n "${CR_REDACT_PATTERNS:-}" ]]; then
 fi
 jq -n --argjson r "$redact" --arg c "$cred" '$r[], $c | test(.)' >/dev/null 2>&1 || err "a credential or redaction pattern is not a valid regex"
 
+prior='[]'
+if [[ -n "${CR_PRIOR_FINDINGS_FILE:-}" ]]; then
+  prior=$(cr_prior_findings "$CR_PRIOR_FINDINGS_FILE") || err "the earlier findings file cannot be read"
+fi
+
 jq -e . "$review" >/dev/null 2>&1 || err "model output is not JSON"
 
 jq -c --slurpfile map "$map" --argjson touched "$touched" --arg block "$block" --arg round "$round" \
-  --arg head "$head" --arg cred "$cred" --argjson redact "$redact" --argjson max "$max" '
+  --arg head "$head" --argjson prior "$prior" --arg cred "$cred" --argjson redact "$redact" --argjson max "$max" '
   def fail($m): error("invalid review: " + $m);
   def isint: type == "number" and . == floor;
   def rank: {"nit": 1, "suggestion": 2, "blocking": 3}[.];
@@ -137,7 +147,15 @@ jq -c --slurpfile map "$map" --argjson touched "$touched" --arg block "$block" -
   (if type == "object" then . else fail("not an object") end)
   # the reviewer'"'"'s own credential anywhere (even with invisible characters inside) rejects the review
   | (if any(.. | strings; test($cred) or (invisible | test($cred))) then fail("output contains a token-like string") else . end)
-  | exact(["schema_version", "verdict", "coverage", "summary", "security", "quality_notes", "gaps", "findings"]; "the review")
+  # "prior" exists only when earlier findings were given; left out, none of them is accounted for
+  | (if ($prior | length) > 0 and type == "object" and (has("prior") | not) then .prior = [] else . end)
+  | exact(["schema_version", "verdict", "coverage", "summary", "security", "quality_notes", "gaps", "findings"]
+      + (if ($prior | length) > 0 then ["prior"] else [] end); "the review")
+  | (if ($prior | length) > 0
+     then .prior |= (if type == "array" and length <= 200 then . else fail("prior must be an array") end
+       | map(exact(["id", "status"]; "a prior entry") | (.id | str("prior id")) as $_
+           | .status |= oneof(["fixed", "present"]; "prior status")))
+     else . end)
   | (if .schema_version == 2 then . else fail("schema_version must be 2") end)
   | .verdict |= oneof(["approve", "request_changes", "comment"]; "verdict")
   | .coverage |= oneof(["full", "partial"]; "coverage")
@@ -166,11 +184,19 @@ jq -c --slurpfile map "$map" --argjson touched "$touched" --arg block "$block" -
 
   # ---------------------------------------------------------------- the verdict
   | (.findings | map(select((.severity | rank) >= ($block | rank)))) as $blockers
+  # every earlier open blocking finding, by id: "present" wins over "fixed"; no entry is unaddressed
+  | (.prior // []) as $said
+  | ($prior | map(. as $p | [$said[] | select(.id == $p.id) | .status] as $st
+      | $p + {status: (if $st | index("present") then "present" elif $st | index("fixed") then "fixed" else "unaddressed" end)})) as $earlier
+  | ([$earlier[] | select(.status == "present")]) as $unfixed
+  | ([$earlier[] | select(.status == "unaddressed")]) as $unaddressed
   | ([if ($blockers | length) > 0 then "blocking_findings" else empty end,
+      if ($unfixed | length) > 0 then "earlier_finding_unfixed" else empty end,
       if .security.status == "suspicious" then "security_suspicious" else empty end]) as $rc
   | ([if ($touched | length) > 0 then "protected_paths" else empty end,
       if .coverage == "partial" then "partial_coverage" else empty end,
-      if .security.status == "needs_human" then "security_needs_human" else empty end]) as $cm0
+      if .security.status == "needs_human" then "security_needs_human" else empty end,
+      if ($unaddressed | length) > 0 then "earlier_finding_unaddressed" else empty end]) as $cm0
   | ($cm0 + (if .verdict != "approve" and ($rc | length) == 0 and ($cm0 | length) == 0 then ["reviewer_withheld"] else [] end)) as $cm
   | (if ($rc | length) > 0 then "request_changes" elif ($cm | length) > 0 then "comment" else "approve" end) as $verdict
 
@@ -189,7 +215,7 @@ jq -c --slurpfile map "$map" --argjson touched "$touched" --arg block "$block" -
     ([("### Automated review" + (if $round != "" then " · round \($round)" else "" end)
         + (if $head != "" then " · `\($head[0:12])`" else "" end)),
       "",
-      ("**Verdict: \($verdict | ascii_upcase | gsub("_"; " "))** · \(plural($blockers | length; "blocking finding")) · security: \(.security.status)"
+      ("**Verdict: \($verdict | ascii_upcase | gsub("_"; " "))** · \(plural(($blockers | length) + ($unfixed | length); "blocking finding")) · security: \(.security.status)"
         + (if ($rc + $cm | length) > 0 then " · reasons: \($rc + $cm | join(", "))" else "" end)),
       (if ($touched | length) > 0 and $verdict != "request_changes"
        then "", "**Not approving:** this PR changes protected paths (\($touched | map(inline) | join(", "))), which need a human review."
@@ -208,6 +234,10 @@ jq -c --slurpfile map "$map" --argjson touched "$touched" --arg block "$block" -
       (if (.gaps | length) > 0
        then "", "**Gaps**",
             (.gaps[] | "- \({"missing_tests": "Missing tests", "missing_docs": "Missing docs", "feature_gap": "Feature gap"}[.kind]): \(.body | block | indent)")
+       else empty end),
+      (if ($earlier | length) > 0
+       then "", "**Earlier blocking findings**",
+            ($earlier[] | "- \(.id | inline) \({"fixed": "fixed", "present": "**still present**", "unaddressed": "**not accounted for**"}[.status]) · \(where) \(.title | scrub | inline)")
        else empty end),
       (if ($folded | length) > 0
        then "", "**Findings outside the changed lines**",

@@ -449,6 +449,13 @@ tag and calls them directly). The contract:
   it wrote from its **own** results of those rounds, never from forge text, at most 8 KiB. It goes
   into the prompt as a labelled block, and the binding rules then require every earlier blocking
   finding to be fixed in the current full diff before an approve. pr-gate keeps it in its state.
+- To make that rule more than a prompt instruction, such a caller also passes
+  `CR_PRIOR_FINDINGS_FILE` to **both** the model and the post step: a JSON array of the still-open
+  blocking findings, `{id, path, line, title}` (at most 100, 32 KiB), from the same own record. The
+  review must then mark each id `fixed` or `present` in a `prior` field. The validator, not the
+  model, decides: one `present` is `request_changes` (`earlier_finding_unfixed`), one left out is
+  `comment` (`earlier_finding_unaddressed`), and both are listed in the review body. A caller keeps
+  an id open until a posted review marks it `fixed` (read `prior` from `review.json`).
 - Reviewer settings (each input's variable): `CR_MODEL`, `CR_FALLBACK_MODEL`, `CR_EFFORT`,
   `CR_MAX_TURNS`, `CR_CHILD_AGENTS`, `CR_CHILD_AGENT_MODEL`, `CR_FOCUS_PATHS`, `CR_IGNORE_PATHS`,
   `CR_EXTRA_PROMPT`, `CR_GUIDANCE_FILE` (model step); `CR_REPO_GUIDANCE` (fetch and post; unset means

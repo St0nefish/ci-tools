@@ -7,7 +7,8 @@
 #   CR_HEAD_SHA, CR_ROUND, CR_REVIEWER (optional: enables retrying the POST, after checking that the
 #   failed attempt did not post), CR_PROTECTED_PATHS (see agent-review-protected.sh),
 #   CR_POST_ATTEMPTS (default 3), CR_POST_RETRY_DELAY (seconds, default 5), CR_MARKER_PREFIX
-#   (claude-review, the default, or agent-review: the marker and the status context; see the lib).
+#   (claude-review, the default, or agent-review: the marker and the status context; see the lib),
+#   CR_PRIOR_FINDINGS_FILE (the model step's list of earlier open findings; the validator requires each).
 # Outputs: posted (true|false), moved (true when the head changed and nothing was posted).
 # The review summary ends with `<!-- <prefix> sha=<head> round=<n> -->`, which the next
 # round reads (from the reviewer's reviews only) to review just the delta.

@@ -41,6 +41,9 @@
 #                       written by the caller from its own state, never from forge text (pr-gate);
 #                       at most 8 KiB. The prompt then requires every earlier blocking finding to be
 #                       fixed in the current full diff before an approve.
+#   CR_PRIOR_FINDINGS_FILE optional: a TRUSTED JSON list of the earlier rounds' still-open blocking
+#                       findings ({id, path, line, title}). The review must then mark each id fixed
+#                       or present; the post step, given the same file, enforces it.
 #   CR_PR_TEXT_WITHHELD true or 1 when the caller blanked the PR title and description on purpose,
 #                       as pr-gate does: the prompt then says so
 #   CR_PROBE_PROMPT     replaces the review prompt; only for tests/agent-review/probe-*.sh
@@ -128,6 +131,11 @@ history=""
 if [[ -n "${CR_HISTORY_FILE:-}" ]]; then
   history=$(cr_guidance_text "$CR_HISTORY_FILE") || refuse "history-file ${CR_HISTORY_FILE}: $history"
 fi
+prior_findings='[]'
+if [[ -n "${CR_PRIOR_FINDINGS_FILE:-}" ]]; then
+  prior_findings=$(cr_prior_findings "$CR_PRIOR_FINDINGS_FILE") ||
+    refuse "prior-findings-file ${CR_PRIOR_FINDINGS_FILE}: not a readable list of at most 100 {id, path, line, title}"
+fi
 repo_guidance=""
 if [[ -s "$dir/repo-guidance.md" ]]; then
   repo_guidance=$(cr_guidance_text "$dir/repo-guidance.md") || refuse "repository guidance: $repo_guidance"
@@ -174,6 +182,16 @@ source "$here/agent-review-prompt.sh"
   [[ -z "$extra" ]] || layer "Workflow instruction (from the review configuration; where it conflicts with the guidance above, it wins):" "$extra"
   rp_history=false
   [[ -z "$history" ]] || rp_history=true
+  rp_prior_ids=false
+  if [[ "$prior_findings" != '[]' ]]; then
+    rp_prior_ids=true
+    layer "Blocking findings of earlier rounds that are still open (recorded by the operator; each text is your own earlier wording):" \
+      "$(jq -r '.[] | "- \(.id) \(.path):\(.line) \(.title)"' <<<"$prior_findings")"
+    # the review must account for each of them: agent-review-validate.sh enforces it
+    REVIEW_SCHEMA=$(jq -c '.required += ["prior"] | .properties.prior = {type: "array", items: {type: "object",
+      additionalProperties: false, required: ["id", "status"],
+      properties: {id: {type: "string"}, status: {type: "string", enum: ["fixed", "present"]}}}}' <<<"$REVIEW_SCHEMA")
+  fi
 }
 prompt=$(review_prompt)
 prompt=${CR_PROBE_PROMPT:-$prompt}
