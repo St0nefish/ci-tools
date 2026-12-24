@@ -279,3 +279,18 @@ cr_get_base_file() {
     cr_get_optional "repos/${CR_REPO}/contents/$1?ref=${ref}" 'application/vnd.github.raw' "$3"
   fi
 }
+
+# cr_prior_findings <file>: the earlier rounds' still-open blocking findings (CR_PRIOR_FINDINGS_FILE),
+# a TRUSTED record the caller writes from its own state: a JSON array of at most 100
+# {id, path, line, title}, ids unique, at most 32 KiB. Prints it normalized (one line per string, no
+# control characters, text cut short); returns 1 on anything else.
+cr_prior_findings() {
+  [[ -f "$1" && -r "$1" ]] && (($(wc -c <"$1") <= 32768)) || return 1
+  jq -ce 'def line($n): gsub("[[:cntrl:]\\p{Cf}\\x{2028}\\x{2029}]+"; " ") | .[0:$n];
+    if type == "array" and length <= 100
+      and all(.[]; type == "object" and (.id | type == "string" and test("\\A[A-Za-z0-9_-]{1,16}\\z"))
+        and (.path | type == "string") and (.line | type == "number") and (.title | type == "string"))
+      and ((map(.id) | unique | length) == length)
+    then map({id, path: (.path | line(200)), line: (.line | floor), title: (.title | line(160))})
+    else error("bad earlier findings") end' "$1" 2>/dev/null
+}

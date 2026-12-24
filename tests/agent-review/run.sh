@@ -1416,6 +1416,40 @@ ok "history: the record comes before the binding rules" bash -c 'a=$(grep -n -m1
 ok "history: a history file over 8 KiB is refused before spend" refused CR_HISTORY_FILE="$tmp/big-guidance.md"
 ok "history: a missing history file is refused before spend" refused CR_HISTORY_FILE=/nonexistent/h.md
 
+# ---------------------------------------------------------------- earlier findings by id
+printf '%s' '[{"id":"R1-1","path":"src/app.sh","line":3,"title":"PRIOR-ONE leaks @octocat"},{"id":"R1-2","path":"src/app.sh","line":99,"title":"PRIOR-TWO"}]' >"$tmp/prior.json"
+wp=$(wd '' '' CR_PRIOR_FINDINGS_FILE="$tmp/prior.json" CR_HISTORY_FILE="$tmp/history.md")
+ok "prior: the ids and texts are in the prompt" has '^- R1-1 src/app.sh:3 PRIOR-ONE' "$wp"
+ok "prior: ...the schema requires prior" has '"required":\["verdict",.*"findings","prior"\]' "$wp"
+ok "prior: ...and the output rules explain it" has '^- prior: one entry for EVERY id' "$wp"
+ok "prior: ...replacing the report-it-again rule" lacks 'report each one that is not fixed again as blocking' "$wp"
+ok "prior: no list, no prior field" lacks '"prior"' "$wh"
+printf '[]' >"$tmp/prior-empty.json"
+ok "prior: an empty list adds nothing" lacks '"prior"' "$(wd '' '' CR_PRIOR_FINDINGS_FILE="$tmp/prior-empty.json")"
+printf '[{"id":"a b"}]' >"$tmp/prior-bad.json"
+ok "prior: a malformed list is refused before spend" refused CR_PRIOR_FINDINGS_FILE="$tmp/prior-bad.json"
+ok "prior: a missing list is refused before spend" refused CR_PRIOR_FINDINGS_FILE=/nonexistent/p.json
+pv() { # pv <jq edit of the valid review>: validate it against prior.json
+  jq "$1" "$good" >"$tmp/prior-review.json"
+  CR_PRIOR_FINDINGS_FILE="$tmp/prior.json" bash "$V" "$tmp/prior-review.json" "$map"
+}
+pv '.prior = [{id:"R1-1",status:"fixed"},{id:"R1-2",status:"fixed"}]' >"$tmp/p.json"
+ok "prior: all fixed approves" jqt '.verdict == "approve" and .reasons == []' "$tmp/p.json"
+pv '.prior = [{id:"R1-1",status:"fixed"},{id:"R1-2",status:"present"}]' >"$tmp/p.json"
+ok "prior: one present requests changes" jqt '.verdict == "request_changes" and .reasons == ["earlier_finding_unfixed"]' "$tmp/p.json"
+ok "prior: ...listed and counted in the body" jqt '.summary | contains("1 blocking finding ·") and contains("R1-2 **still present**") and contains("PRIOR-TWO")' "$tmp/p.json"
+pv '.prior = [{id:"R1-1",status:"fixed"},{id:"other",status:"fixed"}]' >"$tmp/p.json"
+ok "prior: one left out is never an approve" jqt '.verdict == "comment" and .reasons == ["earlier_finding_unaddressed"]' "$tmp/p.json"
+pv '.' >"$tmp/p.json"
+ok "prior: no prior field at all is never an approve" jqt '.verdict == "comment" and .reasons == ["earlier_finding_unaddressed"]' "$tmp/p.json"
+ok "prior: ...and earlier text is defused" jqt '.summary | contains("@octocat") | not' "$tmp/p.json"
+pv '.prior = [{id:"R1-1",status:"fixed"},{id:"R1-1",status:"present"},{id:"R1-2",status:"fixed"}]' >"$tmp/p.json"
+ok "prior: present wins over fixed" jqt '.verdict == "request_changes"' "$tmp/p.json"
+jq '.prior = [{id:"R1-1",status:"maybe"}]' "$good" >"$tmp/prior-status.json"
+jq '.prior = []' "$good" >"$tmp/prior-extra.json"
+ok "prior: a bad status rejects the review" bash -c '! CR_PRIOR_FINDINGS_FILE="$1" bash "$2" "$3" "$4" >/dev/null 2>&1' _ "$tmp/prior.json" "$V" "$tmp/prior-status.json" "$map"
+ok "prior: without the list, a prior field is unknown" bash -c '! bash "$1" "$2" "$3" >/dev/null 2>&1' _ "$V" "$tmp/prior-extra.json" "$map"
+
 # ---------------------------------------------------------------- the rename: agent-review, with claude-review kept
 # Markers: both prefixes are read; the writers keep the old one until CR_MARKER_PREFIX says otherwise.
 for forge in github gitea; do
